@@ -129,6 +129,12 @@ A second, more recent parser (a course-material downloader) uses a simpler login
 
 **Page URL (confirmed):** `https://www.mycourseville.com/?q=courseville/course/{cv_cid}/assignment`. Course ids are not sequential or guessable, so always take them from the course JSON (3c), never generate them.
 
+**Verified in a real saved file (`samples/assignments_86310.html`):** the assignment rows ARE present in the raw server-sent HTML. A browser without JavaScript only shows a "Preparing the content / loading" placeholder, and the page's XHR calls (`cvcoursemenu.js`, `cvpageassignment.js`, `getactivepanelcontent`, `refreshsider`, `fb_group_info`) carry no assignment data, so **do not fetch them or look for a data endpoint**. Parse the static HTML only. Verified details from the raw file:
+- the title cell is `<td class="">` containing `<a href="?q=courseville/worksheet/{A}/{B}" target="_blank">TITLE</a>` followed by a `div.sr-only` about individual or group work;
+- the out-date cell has a `div.sr-only` such as `Out on 15 September 2026` (CE year, no time) plus the visual badge;
+- the due cell is `td.cv-due-col` with the visual badge, and its `div.sr-only` should read `Due on ... at HH:MM` (seen in DevTools; confirm it is present in the raw file, see P4);
+- the raw HTML may have **no `<tbody>`** (DevTools inserts one automatically), so never depend on `tbody` in selectors.
+
 The assignments page contains this table, with the note "Assignments are sorted descendingly by due dates." above it:
 
 ```html
@@ -158,7 +164,7 @@ Columns: type icon, Title, Out Date, Due Date, Your Work, Feedbacks. **One `tr` 
 **Key finding: the due-date cell contains an accessible plain-text string**, `div.sr-only` with the text `Due on 06 October 2026 at 23:59` (day, full English month name, **CE year**, 24h time). Parse that string. Do NOT parse the visual badge (`span.courseville-post-date`), which is split into month/day/year pieces for display.
 
 **Parsing rules:**
-- Anchor on structure first (`table#cv-assignment-table tbody tr`), then apply a regex only to the small `sr-only` text inside the row, never to the whole page.
+- Anchor on structure first (`table#cv-assignment-table tr`, **without** `tbody`; skip header rows, which have no worksheet link), then apply a regex only to the small `sr-only` text inside the row, never to the whole page.
 - Title and link: the `<a>` in the row whose `href` contains `courseville/worksheet/`. The href is **relative** (starts with `?q=`); resolve it with `urljoin("https://www.mycourseville.com/", href)`. Page content is Thai and English, so decode as UTF-8.
 - Ids: the href path is `worksheet/{A}/{B}`. **Confirmed:** `A` (e.g. `86310`) is the course id, the same number as in the assignments page URL `/?q=courseville/course/86310/assignment`; `B` (e.g. `2176657`) is the assignment id. Dedup key: `A:B`.
 - Due regex (English UI): `Due on (\d{1,2}) ([A-Za-z]+) (\d{4}) at (\d{1,2}):(\d{2})`, interpreted in `Asia/Bangkok`.
@@ -168,6 +174,29 @@ Columns: type icon, Title, Out Date, Due Date, Your Work, Feedbacks. **One `tr` 
 - The "Your Work" pencil icon seems to be orange or grey. Its meaning is unverified (possibly submittable vs. closed). Ignore it until a sample confirms it.
 - The page lists old assignments too (including past due dates). Sync only assignments due now or later by default; add `--include-past` to override.
 - The popover text `Due right after 23:59` suggests the deadline is the end of that minute, so use the stated time as the due time.
+
+### 3e. Pagination: "Load more items" (verified from DevTools)
+
+The assignments page only contains the **first 5 rows**. Under the table it shows a message like `Showing 5 items from 6 published items.` and a **Load more items** button. Verified on a course with 6 items and one with 83.
+
+- **Endpoint:** `POST https://www.mycourseville.com/?q=courseville/ajax/loadmoreassignmentrows`
+- **Form data:** `cv_cid=<course id>&next=<number of items already shown>`. The first call uses `next=5`; later calls use the `next` value returned by the previous response (10, 15, ...). Derive the first `next` from the number of data rows actually on the page, not from a hard-coded 5.
+- **Response** (`Content-Type: application/json`):
+  ```json
+  {"status": 1,
+   "data": {"html": "<tr>...</tr>"},
+   "all": false,
+   "next": 10,
+   "loadmoremsg": "Showing 10 items from 83 published items."}
+  ```
+  - `data.html` holds **only the additional rows** (5 per call), in the same markup as the page rows in 3d (title link, `Out on ...` and `Due on ... at HH:MM` in `div.sr-only`, a `Submitted at ...` cell, and so on).
+  - `all` is `true` when nothing remains. `next` and `loadmoremsg` were observed on responses where more items remain; treat them as optional when `all` is true. `loadmoremsg` is English text, so use it for sanity checks only, never for control flow.
+  - Parse the fragment with the **same row parser** as the page; wrap it in `<table>...</table>` first because parsers tend to drop a bare `<tr>`.
+- **Rows are sorted by due date, newest first**, so older assignments arrive in later batches. **Default behavior:** stop loading as soon as a loaded batch's last parsable row is already past due (everything after it is older). `--include-past` loads everything (an 83-item course needs about 16 calls).
+- **Safety rules:** apply the request delay to every call; raise a specific error if `status` is not 1 or the body is not JSON; hard maximum of 50 calls per course; stop if `html` is empty or `next` does not advance. Send `X-Requested-With: XMLHttpRequest` and a `Referer` of the course's assignments page, as the site's own jQuery would (assumption; verify it works).
+- **When to call the endpoint:** only when the first page shows that more items exist (the "Showing N items from M published items" message and/or the button). The exact markup of that message and button has **not** been seen in a saved file yet. It must come from a saved sample (see P4b); do not guess it.
+- **Other item types:** some rows use a "?" icon instead of "HW" (quiz or survey). Their link pattern is unverified, so rows that lack a `courseville/worksheet/` link must be counted and reported, never silently dropped.
+- **Submission status** is visible in the Feedbacks cell as `Submitted at <date time>` (a row with `-` has no submission). English text, so language-dependent. Not used yet.
 
 ---
 
@@ -275,10 +304,24 @@ Password login is gone (`/api/chulalogin` returns 404). Implement Section 3.0. *
 
 #### P4. Parsers (`parse.py`)
 - `parse_course_list(json_text) -> list[Course]` (JSON from the endpoint in 3c)
-- `parse_assignment_list(html) -> list[Assignment]`: select `table#cv-assignment-table tbody tr`; skip rows with no worksheet link or no due text; count and warn on rows whose due text exists but fails to parse; take the title and href from the `<a>` whose href contains `courseville/worksheet/`; take the due text from `td.cv-due-col .sr-only`; take ids from `worksheet/{A}/{B}`; resolve the href with `urljoin`. Details in 3d.
+- `parse_assignment_list(html) -> list[Assignment]`: select `table#cv-assignment-table tr` (no `tbody`, see 3d); skip rows with no worksheet link or no due text; count and warn on rows whose due text exists but fails to parse; take the title and href from the `<a>` whose href contains `courseville/worksheet/`; take the due text from `td.cv-due-col .sr-only`; take ids from `worksheet/{A}/{B}`; resolve the href with `urljoin`. Details in 3d.
 - `parse_assignment_detail(html, ...) -> Assignment` (only if the list lacks the due date or description)
 - Pure functions, tested against `samples/` files. If a field is not found, return `None` and never raise on missing optional fields.
 - **Done when:** tests pass on all sample files and a CLI command `list` prints a table of upcoming assignments (due now or later) sorted by due date, with `--include-past` to show all.
+
+#### P4b. Load-more pagination (`fetch.py`, `parse.py`)
+Implement Section 3e in two steps. **Stop after step 1 and report.**
+
+**Step 1 (small):** add `--course-id <cv_cid>` to `save-samples` so the owner can save the assignments page of one specific course (for example `samples/assignments_87247.html`). Do not run it (it needs the cookie). Tell the owner the exact command. The owner will run it for a course that has more than 5 assignments.
+
+**Step 2 (after the owner confirms the sample exists):**
+- Inspect that saved file to find how the page signals that more items exist (the `Showing N items from M published items` text and/or the `Load more items` button). Do not guess the markup. Report what you found.
+- `parse_loadmore_response(json_text) -> (rows_html, next, all_loaded)`: pure function, raises a specific error on `status != 1` or invalid JSON.
+- `fetch_all_assignments(session, cv_cid, include_past, delay) -> list[Assignment]`: parse the page rows, then load more per the rules in 3e (stop early when the batch is past due unless `include_past`; hard cap; delay on every call).
+- Reuse the existing row parser on the fragment (wrapped in `<table>`). Report rows that have no `courseville/worksheet/` link instead of dropping them silently.
+- `list` uses it for every course. If the number of rows parsed does not match the "published items" count when everything was loaded, print a warning.
+- Offline tests only: build a fixture for the load-more response from the example in 3e (use made-up titles), plus tests for stop-early, the call cap and error handling. Never run live commands.
+- **Done when:** tests pass, and the owner's live run `mcv-sync list --semester 2026/1 --include-past` shows every assignment that the browser shows for a course with 6 items (and one with many), while the default run loads only the batches needed.
 
 #### P5. ICS export (`outputs/ics.py`)
 - Generate a valid `.ics` with one `VEVENT` per assignment. Use a stable `UID` derived from the dedup key so re-imports update rather than duplicate.
@@ -337,9 +380,11 @@ Start only after Phase 1 parsing is solid. The parsing logic is ported to JS, an
 |---|---|
 | What a logged-out or expired-session response looks like (to make the validation check reliable) | P1 |
 | Whether the course JSON endpoint in 3c still works on the live site | P2 |
-| Whether the assignments page paginates | P2 |
+| Markup of the "Showing N items from M" message and the Load more button in a saved page | P4b |
+| Whether "?" quiz or survey rows use a different link pattern than `courseville/worksheet/` | P4b |
+| Whether the load-more request needs `X-Requested-With` or a `Referer` header | P4b |
 | Full field list of the course JSON | P2 |
-| Where assignments and due dates live in the HTML, and whether a separate detail page is needed | P2, P4 |
+| Whether `td.cv-due-col .sr-only` with `Due on ... at HH:MM` is present in the raw saved HTML for every row (assignments are in the raw HTML, verified) | P4 |
 | Whether the due text is always English (UI language) | P3 |
 | Whether the session expires and how often | P1, E1 |
 | Whether MV3 service workers can parse HTML (they have no DOM) | E2 |
@@ -359,9 +404,10 @@ Start only after Phase 1 parsing is solid. The parsing logic is ported to JS, an
 
 - [x] P0 Skeleton
 - [x] P1 Session-cookie auth
-- [ ] P2 Save samples (user reviews)
-- [ ] P3 Date parsing
-- [ ] P4 Parsers
+- [x] P2 Save samples (user reviews)
+- [x] P3 Date parsing
+- [x] P4 Parsers
+- [x] P4b Load-more pagination
 - [ ] P5 ICS export
 - [ ] P6 Google Calendar sync
 - [ ] P7 Notion sync (optional)
