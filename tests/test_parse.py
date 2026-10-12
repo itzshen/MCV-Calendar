@@ -1,5 +1,6 @@
 """Tests for parse.py — all against real sample files in samples/."""
 
+import json
 import pytest
 from pathlib import Path
 
@@ -10,6 +11,9 @@ from mcvsync.parse import (
     parse_course_list,
     parse_assignment_list,
     unparsed_row_count,
+    parse_loadmore_indicator,
+    parse_loadmore_response,
+    LoadMoreError,
 )
 
 SAMPLES = Path(__file__).parent.parent / "samples"
@@ -50,6 +54,69 @@ class TestParseCourseList:
         with pytest.raises(ValueError, match="'data'"):
             parse_course_list('{"other": []}')
 
+
+class TestParseLoadMore:
+    def test_parse_loadmore_indicator_detects_more_items(self) -> None:
+        """samples/assignments_68085.html shows 5 items from 83 and has a button."""
+        text = (SAMPLES / "assignments_68085.html").read_text(encoding="utf-8")
+        has_more, rows_on_page, total_published = parse_loadmore_indicator(text)
+        assert has_more is True
+        assert rows_on_page == 5
+        assert total_published == 83
+
+    def test_parse_loadmore_indicator_all_items_shown(self) -> None:
+        """assignments_86310.html shows 5 items from 6 and button exists."""
+        text = (SAMPLES / "assignments_86310.html").read_text(encoding="utf-8")
+        has_more, rows_on_page, total_published = parse_loadmore_indicator(text)
+        assert has_more is True
+        assert rows_on_page == 5
+        assert total_published == 6
+
+    def test_parse_loadmore_indicator_no_table(self) -> None:
+        txt = "<html></html>"
+        has_more, rows_on_page, total_published = parse_loadmore_indicator(txt)
+        assert has_more is False
+        assert rows_on_page == 0
+        assert total_published == 0
+
+    def test_parse_loadmore_response_success(self) -> None:
+        payload = {
+            "status": 1,
+            "data": {"html": "<tr><td>row</td></tr>"},
+            "all": False,
+            "next": 10,
+            "loadmoremsg": "Showing 10 items from 83 published items.",
+        }
+        rows_html, next_offset, all_loaded = parse_loadmore_response(json.dumps(payload))
+        assert rows_html == "<tr><td>row</td></tr>"
+        assert next_offset == 10
+        assert all_loaded is False
+
+    def test_parse_loadmore_response_all_loaded(self) -> None:
+        payload = {
+            "status": 1,
+            "data": {"html": "<tr></tr>"},
+            "all": True,
+            "next": 15,
+        }
+        rows_html, next_offset, all_loaded = parse_loadmore_response(json.dumps(payload))
+        assert all_loaded is True
+        assert next_offset == 0
+        assert rows_html == "<tr></tr>"
+
+    def test_parse_loadmore_response_invalid_json(self) -> None:
+        with pytest.raises(LoadMoreError):
+            parse_loadmore_response("not json")
+
+    def test_parse_loadmore_response_bad_status(self) -> None:
+        payload = {"status": 0, "data": {"html": ""}}
+        with pytest.raises(LoadMoreError):
+            parse_loadmore_response(json.dumps(payload))
+
+    def test_parse_loadmore_response_missing_data_html(self) -> None:
+        payload = {"status": 1, "data": {}}
+        with pytest.raises(LoadMoreError):
+            parse_loadmore_response(json.dumps(payload))
 
 class TestParseAssignmentList:
     def test_parses_real_file(self) -> None:

@@ -6,13 +6,16 @@ fetch_course_list_html(session, delay) -> str
 fetch_courses_json(session, yearsem, delay) -> str
 fetch_course_page(session, course_id, delay) -> str
 fetch_assignment_page(session, course_id, delay) -> str
+fetch_all_assignments(session, course_id, include_past, delay) -> list[Assignment]
 save_samples(session, semester, delay, max_courses) -> None
 """
 
 import json
 import logging
 import time
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import requests
 
@@ -292,3 +295,187 @@ def save_samples(
         _save(SAMPLES_DIR / f"assignments_{course_id}.html", assign_html)
 
     logger.info("All samples saved to %s/", SAMPLES_DIR)
+
+
+# ---------------------------------------------------------------------------
+# P4b: fetch all assignments with load-more pagination
+# ---------------------------------------------------------------------------
+
+# Endpoint for load-more batches (PLAN.md §3e).
+LOADMORE_URL = f"{BASE_URL}/?q=courseville/ajax/loadmoreassignmentrows"
+
+# Hard cap on load-more calls per course (PLAN.md §3e).
+_LOADMORE_MAX_CALLS = 50
+
+_BANGKOK = ZoneInfo("Asia/Bangkok")
+
+
+def fetch_all_assignments(
+    session: requests.Session,
+    course_id: str,
+    include_past: bool = False,
+    delay: float = 3.0,
+) -> list:
+    """Fetch all assignments for a course, following load-more pagination.
+
+    Fetches the assignments page, then calls the load-more endpoint repeatedly
+    until all items are loaded or the stop-early condition is met.
+
+    Stop-early rule (PLAN.md §3e): in default mode (include_past=False), stop
+    loading as soon as the last parseable row in a batch is already past due.
+    Rows are sorted newest-first, so once the last row is past the rest are
+    older still.
+
+    Hard cap: at most _LOADMORE_MAX_CALLS (50) load-more requests per course.
+
+    Args:
+        session:      Authenticated requests.Session.
+        course_id:    The cv_cid of the course.
+        include_past: If True load all batches regardless of due dates.
+        delay:        Seconds to sleep between every request (politeness).
+
+    Returns:
+        list[Assignment] — all assignments collected (may include past ones
+        if include_past=True, otherwise only those not yet past due on the
+        initial page are guaranteed; stop-early may keep some past-due rows
+        from earlier batches that were loaded before the cutoff was detected).
+
+    Raises:
+        ValueError:              If the initial page looks empty/invalid.
+        requests.RequestException: On network errors.
+        LoadMoreError:           If a load-more response is malformed.
+    """
+    from mcvsync.parse import (
+        parse_assignment_list,
+        parse_loadmore_indicator,
+        parse_loadmore_response,
+        LoadMoreError,
+    )
+
+    # 1. Fetch and parse the first page.
+    page_html = fetch_assignment_page(session, course_id, delay=delay)
+    assignments: list = list(parse_assignment_list(page_html))
+
+    has_more, rows_on_page, total_published = parse_loadmore_indicator(page_html)
+
+    if not has_more:
+        logger.info(
+            "fetch_all_assignments: course %s — %d row(s), no more pages.",
+            course_id, len(assignments),
+        )
+        return assignments
+
+    logger.info(
+        "fetch_all_assignments: course %s — %d row(s) on page, %d total published.",
+        course_id, rows_on_page, total_published,
+    )
+
+    # 2. Check stop-early on the initial page before making any extra calls.
+    now = datetime.now(_BANGKOK)
+    if not include_past and assignments and assignments[-1].due < now:
+        logger.info(
+            "fetch_all_assignments: course %s — last row of initial page is past due; "
+            "stopping early (use --include-past to load all).",
+            course_id,
+        )
+        return assignments
+
+    # 3. Load-more loop.
+    next_offset = rows_on_page
+    referer = f"{BASE_URL}/?q=courseville/course/{course_id}/assignment"
+    calls = 0
+
+    while True:
+        if calls >= _LOADMORE_MAX_CALLS:
+            logger.warning(
+                "fetch_all_assignments: course %s — reached %d-call cap; stopping.",
+                course_id, _LOADMORE_MAX_CALLS,
+            )
+            break
+
+        time.sleep(delay)
+        logger.info(
+            "fetch_all_assignments: course %s — load-more call %d, next=%d",
+            course_id, calls + 1, next_offset,
+        )
+        resp = session.post(
+            LOADMORE_URL,
+            data={"cv_cid": course_id, "next": next_offset},
+            headers={
+                "X-Requested-With": "XMLHttpRequest",
+                "Referer": referer,
+            },
+            timeout=REQUEST_TIMEOUT,
+        )
+        resp.raise_for_status()
+        calls += 1
+
+        rows_html, new_next, all_loaded = parse_loadmore_response(resp.text)
+
+        # Guard against empty html or a non-advancing next pointer.
+        if not rows_html.strip():
+            logger.warning(
+                "fetch_all_assignments: course %s — empty html in batch %d; stopping.",
+                course_id, calls,
+            )
+            break
+        if not all_loaded and new_next <= next_offset:
+            logger.warning(
+                "fetch_all_assignments: course %s — next did not advance "
+                "(%d -> %d); stopping to avoid a loop.",
+                course_id, next_offset, new_next,
+            )
+            break
+
+        # Parse the fragment: wrap in <table id="cv-assignment-table"> so the
+        # parser finds the table and all rows (the parser selects
+        # table#cv-assignment-table, so we must keep the id).
+        batch = parse_assignment_list(f"<table id='cv-assignment-table'>{rows_html}</table>")
+        assignments.extend(batch)
+
+        # Report rows with no worksheet link (quiz/survey rows).
+        # parse_assignment_list already logs a warning for unparseable due text;
+        # here we check for rows that were dropped due to no worksheet link.
+        soup_fragment = __import__("bs4").BeautifulSoup(
+            f"<table id='cv-assignment-table'>{rows_html}</table>", "html.parser"
+        )
+        total_trs = len([
+            tr for tr in soup_fragment.find_all("tr")
+            if tr.find("td")  # skip any stray header-like rows
+        ])
+        non_worksheet = total_trs - len(batch)
+        if non_worksheet > 0:
+            logger.warning(
+                "fetch_all_assignments: course %s — batch %d had %d row(s) "
+                "with no courseville/worksheet/ link (quiz/survey?).",
+                course_id, calls, non_worksheet,
+            )
+
+        if all_loaded:
+            logger.info(
+                "fetch_all_assignments: course %s — all items loaded after %d call(s).",
+                course_id, calls,
+            )
+            break
+
+        # Stop-early: rows are newest-first; if the last parseable row in this
+        # batch is already past due, everything after it is older still.
+        if not include_past and batch and batch[-1].due < now:
+            logger.info(
+                "fetch_all_assignments: course %s — last row of batch %d is past due; "
+                "stopping early.",
+                course_id, calls,
+            )
+            break
+
+        next_offset = new_next
+
+    # Sanity check: if we loaded everything, compare against published count.
+    if total_published and len(assignments) != total_published:
+        logger.warning(
+            "fetch_all_assignments: course %s — parsed %d assignment(s) but "
+            "page reported %d published items.",
+            course_id, len(assignments), total_published,
+        )
+
+    return assignments

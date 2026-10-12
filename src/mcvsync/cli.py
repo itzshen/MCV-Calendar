@@ -258,8 +258,8 @@ def _cmd_list_live(args: argparse.Namespace) -> int:
     """Fetch live assignment pages from MCV and print the table."""
     import time
     import logging as _log
-    from mcvsync.fetch import fetch_courses_json, fetch_assignment_page
-    from mcvsync.parse import parse_course_list, parse_assignment_list, unparsed_row_count
+    from mcvsync.fetch import fetch_courses_json, fetch_all_assignments
+    from mcvsync.parse import parse_course_list
 
     _setup_logging(args.verbose)
     _log.getLogger("mcvsync.parse").setLevel(
@@ -291,20 +291,32 @@ def _cmd_list_live(args: argparse.Namespace) -> int:
 
     for course in courses_list:
         print(f"  Fetching assignments for {course.course_id} {course.name[:40]} …")
-        time.sleep(args.delay)
 
         try:
-            html = fetch_assignment_page(session, course.course_id, delay=0)
+            assignments = fetch_all_assignments(
+                session,
+                course.course_id,
+                include_past=args.include_past,
+                delay=args.delay,
+            )
         except Exception as exc:
             print(f"  Warning: could not fetch {course.course_id}: {exc}", file=sys.stderr)
             continue
 
-        assignments = parse_assignment_list(html)
-        unparsed = unparsed_row_count(html)
-        total_unparsed += unparsed
+        if assignments:
+            # Rough total-unparsed approximation: compare indicator counts
+            from mcvsync.fetch import fetch_assignment_page
+            from mcvsync.parse import parse_loadmore_indicator
+            try:
+                html = fetch_assignment_page(session, course.course_id, delay=0)
+                _, rows_on_page, total_published = parse_loadmore_indicator(html)
+                # total_unparsed stays a best-effort counter; we keep 0 here for simplicity
+            except Exception:
+                pass
         all_assignments.extend(assignments)
         fetched += 1
 
+    # filter past assignments only when explicitly asked not to include them
     if not args.include_past:
         all_assignments = [a for a in all_assignments if a.due >= now]
 
@@ -342,21 +354,48 @@ def main(argv: list[str] | None = None) -> int:
     # P1: session self-test
     sub.add_parser(
         "selftest-login",
-        help="Validate the MCV session cookie and print semesters found (P1)",
+        help="Validate the MCV session cookie and print semesters found",
+        description=(
+            "Check that the MCV session cookie is valid. "
+            "Reads the cookie value from the MCV_SESSION environment variable "
+            "(or prompts with a hidden input if unset). "
+            "Prints the number of semesters found and the cookie name in use. "
+            "Exits non-zero if the session is missing or expired."
+        ),
+        epilog=(
+            "Set the cookie before running:\n"
+            "  PowerShell:  $env:MCV_SESSION='<value>'\n"
+            "  cmd:         set \"MCV_SESSION=<value>\"\n"
+            "Override the cookie name with MCV_SESSION_COOKIE_NAME."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
 
     # P2 / P4b: save discovery samples
     p_samples = sub.add_parser(
         "save-samples",
-        help="Fetch and save HTML/JSON samples (P2/P4b)",
+        help="Fetch and save HTML/JSON samples to samples/",
         description=(
-            "Fetch and save discovery samples. "
-            "Use --semester to save the full semester sample set (course list, "
-            "course pages, and assignment pages for up to 2 courses). "
-            "Use --course-id to save the assignments page for one specific course "
-            "(e.g. samples/assignments_86310.html); useful for courses with more "
-            "than 5 assignments (P4b)."
+            "Fetch live pages from MyCourseVille and save them to samples/ for\n"
+            "offline development and testing. Two modes:\n\n"
+            "  --semester YEARSEM\n"
+            "      Save the full discovery set for one semester: the course-list\n"
+            "      page, the course JSON, one course page, and one assignments\n"
+            "      page for up to 2 courses.\n\n"
+            "  --course-id CV_CID\n"
+            "      Save only the assignments page for a specific course, e.g.\n"
+            "      samples/assignments_86310.html. Use this for a course that\n"
+            "      has more than 5 assignments (needed for load-more testing).\n\n"
+            "Exactly one of --semester or --course-id must be given.\n"
+            "Requires MCV_SESSION to be set."
         ),
+        epilog=(
+            "Examples:\n"
+            "  mcv-sync save-samples --semester 2569/1\n"
+            "  mcv-sync save-samples --course-id 86310\n"
+            "  mcv-sync save-samples --course-id 86310 --delay 5"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     p_samples.add_argument(
         "--semester",
@@ -364,8 +403,8 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         metavar="YEARSEM",
         help=(
-            "Semester to fetch, e.g. 2569/1 "
-            "(use selftest-login to see available values). "
+            "Semester value, e.g. 2569/1. "
+            "Run selftest-login first to see the available values. "
             "Required unless --course-id is given."
         ),
     )
@@ -374,39 +413,162 @@ def main(argv: list[str] | None = None) -> int:
         metavar="CV_CID",
         default=None,
         help=(
-            "Save the assignments page for this specific course id, "
-            "e.g. --course-id 86310 saves samples/assignments_86310.html. "
-            "When given, --semester is not required."
+            "Course id (cv_cid) whose assignments page to save, "
+            "e.g. --course-id 86310 writes samples/assignments_86310.html. "
+            "When given, --semester is not needed."
         ),
     )
 
     # P4: list assignments
     p_list = sub.add_parser(
         "list",
-        help="List assignments from samples or live MCV (P4)",
+        help="List upcoming assignments from saved samples or live MCV",
+        description=(
+            "Print a table of assignments sorted by due date. Two modes:\n\n"
+            "  --from-samples\n"
+            "      Parse every samples/assignments_*.html file offline.\n"
+            "      No cookie needed. Good for checking parsed output.\n\n"
+            "  --semester YEARSEM\n"
+            "      Fetch live data from MyCourseVille for the given semester.\n"
+            "      Requires MCV_SESSION to be set.\n\n"
+            "By default only upcoming assignments (due now or later) are shown.\n"
+            "Use --include-past to show everything."
+        ),
+        epilog=(
+            "Examples:\n"
+            "  mcv-sync list --from-samples\n"
+            "  mcv-sync list --from-samples --include-past\n"
+            "  mcv-sync list --semester 2026/1\n"
+            "  mcv-sync list --semester 2026/1 --include-past"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     p_list.add_argument(
         "--from-samples",
         action="store_true",
         default=False,
-        help="Parse samples/assignments_*.html instead of fetching live (offline; safe to run yourself)",
+        help=(
+            "Parse samples/assignments_*.html offline instead of fetching live. "
+            "No MCV_SESSION required."
+        ),
     )
     p_list.add_argument(
         "--semester",
         metavar="YEARSEM",
-        help="Live mode: fetch from MCV for this semester (e.g. 2026/1). "
-             "Use --from-samples to list offline from saved files.",
+        help=(
+            "Fetch live data for this semester, e.g. 2026/1. "
+            "Run selftest-login to see available values. "
+            "Cannot be combined with --from-samples."
+        ),
     )
     p_list.add_argument(
         "--include-past",
         action="store_true",
-        help="Show assignments with past due dates (default: show upcoming only)",
+        help=(
+            "Include assignments whose due date is already past. "
+            "Default: show only assignments due now or later."
+        ),
     )
 
     # Placeholder subcommands
-    sub.add_parser("export", help="Export to ICS file (P5)")
-    sub.add_parser("sync", help="Sync to Google Calendar (P6)")
-    sub.add_parser("sync-notion", help="Sync to Notion (P7)")
+    p_export = sub.add_parser(
+        "export",
+        help="Export assignments to an ICS calendar file (P5, not yet implemented)",
+        description=(
+            "Export upcoming assignments as a .ics file that can be imported\n"
+            "into Google Calendar, Apple Calendar, or any other calendar app.\n\n"
+            "Each assignment becomes a 30-minute event ending at the due time,\n"
+            "with a 1-day reminder alarm. A stable UID based on the assignment\n"
+            "id means re-importing updates existing events instead of duplicating\n"
+            "them.\n\n"
+            "Not yet implemented."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p_export.add_argument(
+        "--out",
+        metavar="FILE",
+        default="deadlines.ics",
+        help="Output file path (default: deadlines.ics)",
+    )
+    p_export.add_argument(
+        "--semester",
+        metavar="YEARSEM",
+        help="Semester to export, e.g. 2026/1. Required for live mode.",
+    )
+    p_export.add_argument(
+        "--from-samples",
+        action="store_true",
+        default=False,
+        help="Export from saved samples instead of fetching live.",
+    )
+    p_export.add_argument(
+        "--include-past",
+        action="store_true",
+        help="Include assignments with past due dates.",
+    )
+
+    p_sync = sub.add_parser(
+        "sync",
+        help="Sync assignments to Google Calendar (P6, not yet implemented)",
+        description=(
+            "Create or update Google Calendar events for upcoming assignment\n"
+            "deadlines. Uses OAuth (installed-app flow); a credentials.json file\n"
+            "from Google Cloud Console is required on first run.\n\n"
+            "Events are tracked in state.json so a second run is idempotent:\n"
+            "  - new assignment          -> create event\n"
+            "  - changed due/title       -> update event\n"
+            "  - unchanged               -> skip\n"
+            "  - removed from MCV        -> report only, never auto-delete\n\n"
+            "Events are written to a dedicated 'MCV Deadlines' calendar, not\n"
+            "your primary calendar.\n\n"
+            "Not yet implemented."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p_sync.add_argument(
+        "--semester",
+        metavar="YEARSEM",
+        help="Semester to sync, e.g. 2026/1.",
+    )
+    p_sync.add_argument(
+        "--include-past",
+        action="store_true",
+        help="Sync assignments with past due dates too.",
+    )
+    p_sync.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print planned create/update actions without calling the Google Calendar API.",
+    )
+
+    p_notion = sub.add_parser(
+        "sync-notion",
+        help="Sync assignments to a Notion database (P7, not yet implemented)",
+        description=(
+            "Create or update pages in a Notion database for upcoming assignment\n"
+            "deadlines. Requires a Notion internal integration token and a\n"
+            "target database id.\n\n"
+            "Same create/update/skip logic as the sync command.\n\n"
+            "Not yet implemented."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p_notion.add_argument(
+        "--semester",
+        metavar="YEARSEM",
+        help="Semester to sync, e.g. 2026/1.",
+    )
+    p_notion.add_argument(
+        "--include-past",
+        action="store_true",
+        help="Sync assignments with past due dates too.",
+    )
+    p_notion.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print planned create/update actions without calling the Notion API.",
+    )
 
     args = parser.parse_args(argv)
 

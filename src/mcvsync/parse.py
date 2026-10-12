@@ -6,6 +6,8 @@ Public API
 ----------
 parse_course_list(json_text: str) -> list[Course]
 parse_assignment_list(html: str) -> list[Assignment]
+parse_loadmore_indicator(html: str) -> tuple[bool, int, int]
+parse_loadmore_response(json_text: str) -> tuple[str, int, bool]
 """
 
 import json
@@ -35,6 +37,13 @@ _WORKSHEET_FRAGMENT = "courseville/worksheet/"
 # Regex to extract course_id (A) and assignment_id (B) from the worksheet href.
 # href shape: ?q=courseville/worksheet/{A}/{B}
 _WORKSHEET_RE = re.compile(r"courseville/worksheet/(\w+)/(\w+)")
+
+# Load-more element ids (verified from samples/assignments_68085.html).
+_LOADMORE_BUTTON_ID = "courseville-assignment-list-loadmore"
+_LOADMORE_MSG_ID = "courseville-assignment-list-loadmore-msg"
+
+# Parses "Showing 5 items from 83 published items." -> 83
+_LOADMORE_TOTAL_RE = re.compile(r"from\s+(\d+)\s+published\s+items", re.IGNORECASE)
 
 
 # ---------------------------------------------------------------------------
@@ -184,6 +193,117 @@ def parse_assignment_list(html: str) -> list[Assignment]:
         )
 
     return assignments
+
+
+# ---------------------------------------------------------------------------
+# parse_loadmore_indicator
+# ---------------------------------------------------------------------------
+
+def parse_loadmore_indicator(html: str) -> tuple[bool, int, int]:
+    """Detect whether the page has more items to load, and return counts.
+
+    Checks for the presence of the load-more button
+    (id="courseville-assignment-list-loadmore") and reads the total published
+    count from the loadmore-msg span. Verified against
+    samples/assignments_68085.html (5 rows shown, 83 total) and
+    samples/assignments_86310.html (5 rows shown, 6 total).
+
+    Args:
+        html: Raw HTML of the assignments page.
+
+    Returns:
+        (has_more, rows_on_page, total_published) where:
+          has_more        — True if the load-more button is present
+          rows_on_page    — number of data rows already in the HTML
+          total_published — total count from the "Showing N from M" message,
+                            or 0 if the message is absent/unparseable
+    """
+    if not html or not html.strip():
+        return False, 0, 0
+
+    soup = BeautifulSoup(html, "html.parser")
+
+    table = soup.select_one(_ASSIGNMENT_TABLE)
+    if table is None:
+        return False, 0, 0
+
+    data_rows = [
+        tr for tr in table.find_all("tr")
+        if tr.find("a", href=lambda h: h and _WORKSHEET_FRAGMENT in h)
+    ]
+    rows_on_page = len(data_rows)
+
+    has_more = soup.find(id=_LOADMORE_BUTTON_ID) is not None
+
+    total_published = 0
+    msg_tag = soup.find(id=_LOADMORE_MSG_ID)
+    if msg_tag:
+        m = _LOADMORE_TOTAL_RE.search(msg_tag.get_text())
+        if m:
+            total_published = int(m.group(1))
+
+    return has_more, rows_on_page, total_published
+
+
+# ---------------------------------------------------------------------------
+# parse_loadmore_response
+# ---------------------------------------------------------------------------
+
+class LoadMoreError(Exception):
+    """Raised when a load-more response is invalid or signals failure."""
+
+
+def parse_loadmore_response(json_text: str) -> tuple[str, int, bool]:
+    """Parse a single load-more AJAX response (PLAN.md §3e).
+
+    Expected JSON shape:
+      {"status": 1,
+       "data": {"html": "<tr>...</tr>"},
+       "all": false,
+       "next": 10,
+       "loadmoremsg": "Showing 10 items from 83 published items."}
+
+    Args:
+        json_text: Raw JSON text from the loadmore endpoint.
+
+    Returns:
+        (rows_html, next_offset, all_loaded) where:
+          rows_html   — the HTML fragment containing the new <tr> rows
+          next_offset — the value to pass as "next" in the following request
+                        (0 when all_loaded is True)
+          all_loaded  — True when no more items remain
+
+    Raises:
+        LoadMoreError: If json_text is not valid JSON, status != 1, or the
+                       expected keys are missing.
+    """
+    try:
+        payload = json.loads(json_text)
+    except json.JSONDecodeError as exc:
+        raise LoadMoreError(
+            f"load-more response is not valid JSON: {exc}. "
+            f"Got: {json_text[:200]!r}"
+        ) from exc
+
+    if payload.get("status") != 1:
+        raise LoadMoreError(
+            f"load-more response has status={payload.get('status')!r} (expected 1). "
+            f"Full response: {json_text[:300]!r}"
+        )
+
+    data = payload.get("data")
+    if not isinstance(data, dict) or "html" not in data:
+        raise LoadMoreError(
+            f"load-more response missing data.html. "
+            f"Keys present: {list(payload.keys())!r}"
+        )
+
+    rows_html: str = data["html"]
+    all_loaded: bool = bool(payload.get("all", False))
+    # next is only meaningful when more items remain
+    next_offset: int = int(payload["next"]) if not all_loaded and "next" in payload else 0
+
+    return rows_html, next_offset, all_loaded
 
 
 def unparsed_row_count(html: str) -> int:
