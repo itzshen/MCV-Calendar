@@ -15,6 +15,7 @@ The full plan, with endpoints, HTML structure, data model and task list, is in *
 
 ## Hard rules
 
+- **Never make git commits or change the git index.** Only the human owner commits. See the Git section below.
 - **Never hard-code, print, log or commit credentials, cookies or tokens.** Read the password with `getpass` or the `MCV_PASSWORD` environment variable. Never accept it as a command-line flag.
 - **Do not guess HTML or JSON structure.** Write selectors only against real files in `samples/`.
 - **Do not `pip install` or copy code from the unofficial MCV wrapper repos.** PLAN.md describes the needed behavior; implement it yourself.
@@ -27,8 +28,8 @@ The full plan, with endpoints, HTML structure, data model and task list, is in *
 
 - Python 3.11+, standard library plus `requests`, `beautifulsoup4`, `python-dateutil` and the Google client libraries. No heavy frameworks.
 - Parsers are **pure functions** (HTML or JSON text in, dataclasses out) so they can be tested offline against `samples/`.
-- Always use timezone-aware datetimes in `Asia/Bangkok`. Never use naive `datetime.now()`. Use `ZoneInfo("Asia/Bangkok")` from the stdlib; on Windows `tzdata` must be installed (it is a dependency).
-- **Always open and write text files with `encoding="utf-8"`.** Windows defaults to a locale encoding, which corrupts Thai text. Pass `encoding="utf-8"` to `open()`, and set `PYTHONUTF8=1` in your terminal or add `PYTHONUTF8=1` to your environment to allow Thai output to print without crashes.
+- Always use timezone-aware datetimes in `Asia/Bangkok`. Never use naive `datetime.now()`. The `tzdata` package is a dependency because Windows has no system timezone database.
+- Open every file with `encoding="utf-8"` for both reading and writing (including saved HTML and JSON). Page content contains Thai text, and the Windows default encoding will corrupt it.
 - Type hints and short docstrings on all public functions. Keep selectors and regexes in one place per module.
 - Layout: `src/mcvsync/` for code, `tests/` for tests, `samples/` for saved pages (gitignored).
 
@@ -38,6 +39,11 @@ The full plan, with endpoints, HTML structure, data model and task list, is in *
 - Tests: `pytest`
 - CLI help: `python -m mcvsync.cli --help`
 
-## Commits
+## Git
 
-Make small commits, one per finished task, with a message that starts with the task ID (for example `P3: parse due dates`).
+**Never commit.** Only the human owner makes commits. Do not run `git commit`, `git push`, `git add`, `git stash`, `git reset`, `git checkout`, `git restore`, `git rebase`, `git merge`, or any branch or tag command, and do not otherwise change the git index or history.
+
+- Leave all of your work uncommitted in the working tree.
+- Read-only commands (`git status`, `git diff`, `git log`) are fine.
+- At the end of each task, suggest a commit message in your report, starting with the task ID (for example `P3: parse due dates`), and let the owner commit it.
+- If a task seems to require a git change, stop and ask.
