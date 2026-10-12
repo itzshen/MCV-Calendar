@@ -14,13 +14,35 @@ Build a tool that reads assignment deadlines from MyCourseVille (MCV, Chulalongk
 ## 2. Key constraints and facts
 
 - MCV has no simple public API for students. (A community project mentions an official OAuth2 API at `/api/v1/public/get/*`, but it appears to require app registration. **Unverified; do not rely on it.**)
-- The user cannot open browser DevTools on their device, so exploration must be done by scripts that save raw HTML to disk, or via "Save page as" in the browser.
+- The owner can open DevTools (Network tab) in their own browser, but the agent cannot see the browser. The agent learns page structure only from files saved in `samples/` or snippets the owner pastes.
 - Most pages are **server-rendered HTML** (BeautifulSoup in Python, `DOMParser` in the extension), but the **course list comes from a JSON AJAX endpoint** (see 3c). Assignment data is still unverified; it may be HTML or JSON, and P2 decides.
-- MCV is described as Laravel-based on the login side. The `SESS…` cookie name hints that the main site may be Drupal-like. **This is a guess; verify from the saved HTML.**
+- The main site looks Drupal-style (`?q=courseville/...` URLs and a `SESS…` session cookie). The old Laravel-style password login at `/api/chulalogin` **no longer exists (404)**, so password login is not used. See Section 3.0.
 - Dates are likely Thai-formatted and may use the Buddhist Era (BE 2569 = 2026 CE). Timezone is `Asia/Bangkok` (UTC+7, no DST).
-- The reference unofficial wrapper is `CEDT-Chula/mcv-api-python-unofficial`. **Do not `pip install` it** (tiny project, would receive Chula credentials). Re-implement the ~30 lines of login from the flow below.
+- Unofficial reference projects exist (`CEDT-Chula/mcv-api-python-unofficial` and a course-material downloader), but their login flow is outdated. **Do not `pip install` them and do not copy their code.** Their notes on course and page endpoints are still useful hints (Section 3c), and each hint must be verified against the live site.
 
-## 3. Known login flow (from the unofficial wrapper's README)
+## 3. Authentication and site structure
+
+### 3.0 Current approach: reuse the browser's session cookie (verified)
+
+**Password login is no longer used.** The login flows in 3a, 3b and 3c all request `/api/chulalogin`, which now returns **404** (tested by the owner on 2026-10-13: both variants failed at the first GET, before any password was sent). Those sections are kept for reference only and are **outdated for login**. Do not implement or reintroduce password login.
+
+Verified from the owner's browser (DevTools, logged in):
+- `GET https://www.mycourseville.com/?q=courseville&type=course&role=all` returns **200**, a document of about 7 kB: the logged-in course list page.
+- Cookies sent: `SESSeb912a58562fbbdf6ad5e9a19524d1c0` (the login session), `has_js=1` (harmless UI flag), plus `_ga*` (Google Analytics) and `feedback-dialog`, which are irrelevant. There was **no** `laravel_session` or `XSRF-TOKEN`. The `HttpOnly`, `Secure` and `SameSite` columns were blank.
+- The session cookie's expiry column was truncated; it appeared to start with `2026-10-1…`, so it may expire within days. Expect to refresh it often.
+- Drupal derives this cookie name from the site's domain, so it should be stable, but make it configurable anyway.
+
+How the Python prototype authenticates:
+1. The owner logs in to MCV in their own browser and copies **only the value** of the `SESSeb912…` cookie (DevTools → Network → first request → Cookies tab).
+2. The owner sets it as an environment variable in their own terminal: `MCV_SESSION` (cmd: `set "MCV_SESSION=..."`; PowerShell: `$env:MCV_SESSION='...'`). The cookie name defaults to `SESSeb912a58562fbbdf6ad5e9a19524d1c0` and can be overridden with `MCV_SESSION_COOKIE_NAME`. If `MCV_SESSION` is unset, prompt with `getpass` (hidden input).
+3. The code builds a `requests.Session`, sets that cookie for `www.mycourseville.com` plus `has_js=1`, GETs `/?q=courseville&type=course&role=all`, and validates that the response is a logged-in page.
+4. If validation fails, raise `SessionExpiredError("MCV session is missing or expired. Log in in your browser and copy a fresh cookie value.")`. Do not retry, and never fall back to password login.
+
+Validation: a logged-in page contains `select#all-yearsem-select` or a logout link (match by element or URL, not by English display text). **What a logged-out response looks like has not been observed yet.** On any validation failure, P1 saves the response HTML to `samples/debug_login_failure.html` (gitignored) so the owner can inspect it and the check can be made reliable.
+
+**The session cookie is equivalent to a password.** Never print, log (not even partially), commit, or paste it. The owner should never screenshot the cookie Value column, and can log out of MCV in the browser to invalidate a leaked session.
+
+### 3a. OUTDATED: login flow from the unofficial wrapper's README (`/api/chulalogin` returns 404)
 
 Cookies needed after login:
 
@@ -41,9 +63,9 @@ Steps (Python, `requests.Session()`):
 5. GET `https://www.mycourseville.com/api/`, find the link behind the `เข้าใช้งาน` button (usually `https://www.mycourseville.com/api/oauth/authorize?...`), and GET it. This sets the `SESS…` cookie.
 6. The session is now authenticated. Fetch pages and parse the HTML.
 
-### 3b. Second source: actual login code from the wrapper (more concrete than the README)
+### 3b. OUTDATED: login code from the wrapper (Variant A; `/api/chulalogin` returns 404)
 
-This is the working login class from the unofficial wrapper, summarized. It differs from the README in places. This is **Variant A**. A newer **Variant B** is in 3c; try B first and fall back to A (then the README flow) if it fails. Re-verify everything against the live site, since the code's age is unknown.
+**Do not implement the login steps below; see 3.0.** They are kept only as a record. The course-list HTML structure further down may also be stale; prefer the JSON endpoint in 3c and verify everything against saved samples.
 
 1. Create a `requests.Session()` and set the cookie `has_js=1` (a Drupal-style cookie, which supports the guess that the main site is Drupal).
 2. GET `https://www.mycourseville.com/api/chulalogin` (the wrapper accidentally builds `//api/chulalogin` with a double slash; use a single slash).
@@ -70,11 +92,11 @@ Not covered by the wrapper: **assignment pages.** Their structure is still unkno
 - No timeouts on requests. Always pass `timeout=`.
 - The `'logout' in text` check is loose. Prefer a specific logout link or element.
 
-### 3c. Third source: a newer parser (Variant B, **try this first**)
+### 3c. Third source: a newer parser (login OUTDATED; endpoint hints still useful)
 
 A second, more recent parser (a course-material downloader) uses a simpler login and reveals real endpoints. Summarized in our own words; **do not copy its code** (no license was seen).
 
-**Login (Variant B):**
+**Login (Variant B), OUTDATED, do not implement (404):**
 1. `requests.Session()` with cookie `has_js=1`.
 2. GET `https://www.mycourseville.com/` and keep the cookies.
 3. GET `https://www.mycourseville.com/api/oauth/authorize?response_type=code&client_id=mycourseville.com&redirect_uri=https://www.mycourseville.com&login_page=itchula` and keep the cookies. (The OAuth authorize URL is a fixed, known string here, which resolves the README's vague step 5.)
@@ -83,8 +105,8 @@ A second, more recent parser (a course-material downloader) uses a simpler login
 6. There is **no table-redirect step** in this variant; the POST response is itself the logged-in page. Success was detected by the text `Log out` in that response. **That check depends on the site's UI language** (a Thai UI would likely fail), so also verify with a follow-up GET `/` and look for a logout link by URL or element, not by display text.
 
 **Endpoints this reveals (all relative to `https://www.mycourseville.com`):**
-- Semester list: GET `/?type=course&role=all`. The semesters are the `value` of each `<option>` in `select#all-yearsem-select`.
-- **Courses per semester (JSON):** POST `/?q=courseville/ajax/cvhomepanel_get_filter` with form data `{"yearsem": <value>, "role": "all", "type": "course"}`. The response is JSON shaped like `{"data": [ {...course...} ]}`. Course objects include at least `course_no`, `title` and `cv_cid`. **`cv_cid` is the course id.** No CSRF token was sent. P2 must save the raw JSON to reveal the other fields.
+- Semester list: GET `/?q=courseville&type=course&role=all` (**verified**: 200 when logged in; the older form `/?type=course&role=all` from the reference code is unverified). The semesters are the `value` of each `<option>` in `select#all-yearsem-select` (unverified; confirm in the saved page).
+- **Courses per semester (JSON, unverified on the live site):** POST `/?q=courseville/ajax/cvhomepanel_get_filter` with form data `{"yearsem": <value>, "role": "all", "type": "course"}`. The response is JSON shaped like `{"data": [ {...course...} ]}`. Course objects include at least `course_no`, `title` and `cv_cid`. **`cv_cid` is the course id.** No CSRF token was sent. P2 must save the raw JSON to reveal the other fields.
 - Course page: GET `/?q=courseville/course/{cv_cid}`.
 - The `?q=courseville/...` URL style is Drupal's clean-URL-off format, which confirms the Drupal guess.
 
@@ -96,7 +118,7 @@ A second, more recent parser (a course-material downloader) uses a simpler login
 **Implications:**
 - The course list needs **no HTML parsing**: use the JSON endpoint. The homepage `data-info` parsing from 3b is no longer needed.
 - In the extension, the same endpoint can be called with `fetch(..., {method: "POST", body: new URLSearchParams(...), credentials: "include"})`.
-- Still unknown: where assignments and their deadlines live. Likely a section or link on the course page (or an AJAX endpoint). P2 must save the course page HTML and list its navigation links so the right URL can be identified.
+- Assignments live at `/?q=courseville/course/{cv_cid}/assignment` (see 3d).
 
 **Not to copy from that parser:**
 - Accepting the password as a CLI flag (`-p`), which leaks into shell history. Use `getpass` or an env var only.
@@ -151,7 +173,7 @@ Columns: type icon, Title, Out Date, Due Date, Your Work, Feedbacks. **One `tr` 
 
 ## 4. Rules for the executing agent
 
-1. **Never hard-code, log, print, or commit credentials, cookies, or tokens.** Read the password via `getpass` or the `MCV_PASSWORD` env variable. Add a `.gitignore` that excludes `.env`, `samples/`, `*.cookies`, `token.json`, `credentials.json`, and `state.json`.
+1. **Never hard-code, log, print, or commit credentials, cookies, or tokens.** The MCV session cookie value is as sensitive as a password: read it only from the `MCV_SESSION` environment variable (or `getpass` if unset), never from a command-line flag, and never print or log it, not even partially. Add a `.gitignore` that excludes `.env`, `samples/`, `*.cookies`, `token.json`, `credentials.json`, and `state.json`.
 2. **Do one task at a time.** Finish its acceptance criteria, then stop and report. Do not start the next task.
 3. **Do not guess HTML structure.** Selectors must be written against real saved files in `samples/`. If a sample file is missing, stop and ask the user to provide it.
 4. **Be polite to the server:** add a configurable delay between requests (default 3 seconds, adjustable with `--delay`), fetch only the current semester's courses, never loop-hammer, and cache fetched HTML to disk during development.
@@ -159,6 +181,8 @@ Columns: type icon, Title, Out Date, Due Date, Your Work, Feedbacks. **One `tr` 
 6. **Small files, typed functions, docstrings.** Parsing code must be pure functions (HTML string in, dataclasses out) so they are testable offline.
 7. If something in this plan turns out to be wrong, **say so and propose a fix** rather than silently working around it.
 8. Never scrape or send other students' data. Anonymize samples before sharing them anywhere.
+9. **The agent never runs commands that use the real session cookie.** `MCV_SESSION` is set only in the owner's own terminal. The agent writes the code and offline tests (mocked responses or saved samples), then tells the owner which live command to run (for example `mcv-sync selftest-login`) and what to report back.
+10. **Never run git commands that write** (`commit`, `add`, `reset`, and so on). Only the owner commits; suggest a commit message in your report. See AGENTS.md.
 
 ---
 
@@ -194,7 +218,7 @@ mcv-sync/
   samples/                 # saved HTML, gitignored
   src/mcvsync/
     __init__.py
-    auth.py                # login flow -> requests.Session
+    auth.py                # session-cookie auth -> requests.Session
     fetch.py               # get course list / assignment pages, with disk cache
     parse.py               # pure HTML -> dataclasses
     dates.py               # Thai/BE date parsing -> aware datetimes
@@ -222,17 +246,19 @@ Each task has a goal, steps, and acceptance criteria. Complete in order.
 - Create the layout above, `pyproject.toml` (deps: `requests`, `beautifulsoup4`, `python-dateutil`), and `.gitignore` per Rule 1.
 - **Done when:** `pip install -e .` works and `python -m mcvsync.cli --help` prints usage.
 
-#### P1. Login (`auth.py`)
-- Implement `login(username, password) -> requests.Session` following Section 3.
-- Implement Variant B from Section 3c first, falling back to Variant A (3b) if it fails. The field names are `username`, `password` and `_token`; still confirm them by fetching the login page and printing the `<form>` and `<input>` names (never print values of password fields).
-- Log which redirect path worked (table link from the POST response vs. the `/api/` page button), without logging URLs that contain tokens.
-- Always validate the session afterward and raise a specific error on failure. Use `timeout=` on every request.
-- Use a realistic `User-Agent`. Fail with a clear error if login does not produce the expected cookies.
-- Credentials come from `getpass` or env vars only.
-- **Done when:** a `--selftest-login` CLI command logs in and prints "OK" plus the *names* (not values) of cookies received.
+#### P1. Session-cookie authentication (`auth.py`)
+Password login is gone (`/api/chulalogin` returns 404). Implement Section 3.0. **Delete the existing password-login code, the `MCV_USERNAME`/`MCV_PASSWORD` handling and the username prompt** (they stay in git history). Do not implement the outdated variants in 3a, 3b or 3c.
+- `get_session_value() -> str`: read `MCV_SESSION` from the environment; if unset, prompt with `getpass`. Reject an empty value with a clear message.
+- `make_session(value: str, cookie_name: str = DEFAULT_COOKIE_NAME) -> requests.Session`: set the cookie for `www.mycourseville.com` (path `/`), plus `has_js=1` and a realistic `User-Agent`. Allow overriding the cookie name with `MCV_SESSION_COOKIE_NAME`.
+- `validate_session(session) -> list[str]`: GET `/?q=courseville&type=course&role=all` with a `timeout=`, then check for logged-in markers as described in 3.0. Return the semester values found, or raise `SessionExpiredError`. Map network failures to specific, clearly worded errors; never report them as "expired".
+- On any validation failure, save the response HTML to `samples/debug_login_failure.html`.
+- Never print or log the cookie value, not even partially. Log only the cookie name and the outcome.
+- Offline unit tests for `validate_session` using mocked responses (no network, no real cookie).
+- Keep the `selftest-login` CLI command name.
+- **Done when:** `mcv-sync selftest-login` (run by the **owner**, not the agent) prints "OK: session valid" with the number of semesters found and the *names* (not values) of cookies in use; with a wrong value it prints the expiry message and exits non-zero; offline tests pass.
 
 #### P2. Discovery: save raw HTML (`fetch.py`)
-- With the logged-in session, fetch and save into `samples/`: the semester list page (`/?type=course&role=all`), the raw course JSON, one course page, and one assignments page. An assignment detail page is not needed.
+- With the validated session from P1 (the **owner** runs the live command; the agent writes the code and offline tests only, see Rule 9), fetch and save into `samples/`: the semester list page (`/?q=courseville&type=course&role=all`, verified), the raw course JSON, one course page, and one assignments page. An assignment detail page is not needed.
 - Save the **raw JSON** from the course-list endpoint (3c) as `samples/courses_<yearsem>.json`, for the current semester only.
 - The course page URL is `/?q=courseville/course/{cv_cid}`. Save one course page for reference.
 - The assignments page URL is known: `/?q=courseville/course/{cv_cid}/assignment` (contains `table#cv-assignment-table`, see 3d). Fetch it for one or two current-semester courses and save as `samples/assignments_<cv_cid>.html`. Check whether the page lists all assignments or paginates.
@@ -309,7 +335,8 @@ Start only after Phase 1 parsing is solid. The parsing logic is ported to JS, an
 
 | Unknown | Resolved in |
 |---|---|
-| Exact login form field names | P1 |
+| What a logged-out or expired-session response looks like (to make the validation check reliable) | P1 |
+| Whether the course JSON endpoint in 3c still works on the live site | P2 |
 | Whether the assignments page paginates | P2 |
 | Full field list of the course JSON | P2 |
 | Where assignments and due dates live in the HTML, and whether a separate detail page is needed | P2, P4 |
@@ -326,12 +353,12 @@ Start only after Phase 1 parsing is solid. The parsing logic is ported to JS, an
 
 ## 10. Suggested prompt template for each task
 
-> You are working on the `mcv-sync` project. Read `mcv-calendar-sync-plan.md`, especially "Rules for the executing agent." Do ONLY task **<ID>**. Follow its steps and acceptance criteria exactly. Do not modify unrelated files. If you need information that isn't in the repo (e.g. a sample file), stop and tell me what's missing. When finished, summarize what you changed and how to verify it.
+> You are working on the `mcv-sync` project. Read `AGENTS.md` and `PLAN.md`, especially "Rules for the executing agent." Do ONLY task **<ID>**. Do not run anything that uses the real session cookie, and do not commit. Follow its steps and acceptance criteria exactly. Do not modify unrelated files. If you need information that isn't in the repo (e.g. a sample file), stop and tell me what's missing. When finished, summarize what you changed and how to verify it.
 
 ## 11. Progress checklist
 
 - [x] P0 Skeleton
-- [ ] P1 Login
+- [x] P1 Session-cookie auth
 - [ ] P2 Save samples (user reviews)
 - [ ] P3 Date parsing
 - [ ] P4 Parsers
