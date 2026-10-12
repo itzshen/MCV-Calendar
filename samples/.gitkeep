@@ -1,0 +1,3 @@
+# This directory holds saved HTML/JSON from MCV.
+# Treat its contents as sensitive – never commit them.
+# See .gitignore for the ignore rules.

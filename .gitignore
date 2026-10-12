@@ -1,0 +1,45 @@
+# Environment and secrets
+.env
+.env.*
+*.env
+
+# Credentials and tokens
+*.cookies
+token.json
+credentials.json
+state.json
+
+# Saved HTML/JSON samples (may contain real course data)
+samples/*
+# …but keep the placeholder so the directory is visible after clone
+!samples/.gitkeep
+
+# Python
+__pycache__/
+*.py[cod]
+*.so
+.Python
+*.egg-info/
+*.egg
+dist/
+build/
+.eggs/
+
+# Virtual environments
+venv/
+.venv/
+env/
+.env/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log

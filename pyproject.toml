@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mcv-sync"
+version = "0.1.0"
+description = "Sync MyCourseVille assignment deadlines to Google Calendar"
+readme = "README.md"
+requires-python = ">=3.11"
+license = {text = "MIT"}
+authors = [
+    {name = "mcv-sync contributors"}
+]
+classifiers = [
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+]
+dependencies = [
+    "requests",
+    "beautifulsoup4",
+    "python-dateutil",
+    "tzdata",             # timezone data for ZoneInfo on Windows
+    "google-api-python-client",
+    "google-auth-httplib2",
+    "google-auth-oauthlib",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+    "pytest-cov",
+]
+
+[project.scripts]
+mcv-sync = "mcvsync.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
