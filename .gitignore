@@ -14,6 +14,9 @@ samples/*
 # …but keep the placeholder so the directory is visible after clone
 !samples/.gitkeep
 
+# Exported ICS files (contain real assignment data)
+*.ics
+
 # Python
 __pycache__/
 .pytest_cache/
