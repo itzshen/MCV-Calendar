@@ -20,6 +20,7 @@ dependencies = [
     "requests",
     "beautifulsoup4",
     "python-dateutil",
+    "ics",
     "tzdata",             # timezone data for ZoneInfo on Windows
     "google-api-python-client",
     "google-auth-httplib2",
