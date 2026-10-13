@@ -325,7 +325,7 @@ Implement Section 3e in two steps. **Stop after step 1 and report.**
 
 #### P5. ICS export (`outputs/ics.py`)
 - Generate a valid `.ics` with one `VEVENT` per assignment. Use a stable `UID` derived from the dedup key so re-imports update rather than duplicate.
-- Event title: `[COURSE] Assignment title`. Put the MCV URL in the description. Default duration: a 30-minute event ending at the due time, or an all-day event if there is no time. Add a `VALARM` 1 day before.
+- Event title: `[COURSE_NAME] Assignment title`. Put the MCV URL in the description. Default duration: a 30-minute event ending at the due time, or an all-day event if there is no time. Add a `VALARM` 1 day before.
 - **Done when:** `python -m mcvsync.cli export --out deadlines.ics` produces a file that imports into Google Calendar correctly with the right times (verify manually).
 
 #### P6. Google Calendar sync (`outputs/gcal.py`, `state.py`)
@@ -408,7 +408,7 @@ Start only after Phase 1 parsing is solid. The parsing logic is ported to JS, an
 - [x] P3 Date parsing
 - [x] P4 Parsers
 - [x] P4b Load-more pagination
-- [ ] P5 ICS export
+- [x] P5 ICS export
 - [ ] P6 Google Calendar sync
 - [ ] P7 Notion sync (optional)
 - [ ] E0 Extension skeleton
