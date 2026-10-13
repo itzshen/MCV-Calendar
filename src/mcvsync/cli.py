@@ -330,6 +330,91 @@ def _cmd_list_live(args: argparse.Namespace) -> int:
 
 
 # ---------------------------------------------------------------------------
+# P5: export command
+# ---------------------------------------------------------------------------
+
+def _cmd_export(args: argparse.Namespace) -> int:
+    """Export assignments to an ICS file."""
+    import requests
+    from pathlib import Path
+    from mcvsync.outputs.ics import export_ics
+    from mcvsync.parse import parse_assignment_list, parse_course_list
+
+    _setup_logging(args.verbose)
+
+    BANGKOK = ZoneInfo("Asia/Bangkok")
+    now = datetime.now(BANGKOK)
+
+    course_names: dict[str, str] = {}
+    all_assignments: list = []
+
+    if args.from_samples:
+        # Offline: parse saved samples/
+        for p in sorted(Path("samples").glob("courses_*.json")):
+            try:
+                for c in parse_course_list(p.read_text(encoding="utf-8")):
+                    course_names[c.course_id] = c.name
+            except Exception:
+                pass
+        for p in sorted(Path("samples").glob("assignments_*.html")):
+            all_assignments.extend(
+                parse_assignment_list(p.read_text(encoding="utf-8"))
+            )
+
+    elif args.semester:
+        from mcvsync.fetch import fetch_courses_json, fetch_all_assignments
+        session, semesters = _build_session(args)
+        if args.semester not in semesters:
+            print(
+                f"Error: semester {args.semester!r} not found. "
+                f"Available: {', '.join(semesters)}",
+                file=sys.stderr,
+            )
+            return 1
+        print(f"Fetching course list for {args.semester} …")
+        courses_json = fetch_courses_json(session, args.semester, delay=0)
+        courses_list = parse_course_list(courses_json)
+        course_names = {c.course_id: c.name for c in courses_list}
+        for course in courses_list:
+            print(f"  Fetching {course.course_id} {course.name[:40]} …")
+            try:
+                assignments = fetch_all_assignments(
+                    session,
+                    course.course_id,
+                    include_past=args.include_past,
+                    delay=args.delay,
+                )
+                all_assignments.extend(assignments)
+            except Exception as exc:
+                print(f"  Warning: {course.course_id}: {exc}", file=sys.stderr)
+
+    else:
+        print(
+            "Error: specify --from-samples or --semester YEARSEM.",
+            file=sys.stderr,
+        )
+        return 1
+
+    if not args.include_past:
+        all_assignments = [a for a in all_assignments if a.due >= now]
+
+    all_assignments.sort(key=lambda a: a.due)
+
+    if not all_assignments:
+        print("No assignments to export.")
+        return 0
+
+    try:
+        export_ics(all_assignments, args.out, course_names=course_names)
+    except OSError as exc:
+        print(f"Error writing {args.out}: {exc}", file=sys.stderr)
+        return 1
+
+    print(f"Exported {len(all_assignments)} assignment(s) to {args.out}")
+    return 0
+
+
+# ---------------------------------------------------------------------------
 # main
 # ---------------------------------------------------------------------------
 
@@ -470,18 +555,32 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
 
-    # Placeholder subcommands
+    # P5: export to ICS
     p_export = sub.add_parser(
         "export",
-        help="Export assignments to an ICS calendar file (P5, not yet implemented)",
+        help="Export assignments to an ICS calendar file",
         description=(
-            "Export upcoming assignments as a .ics file that can be imported\n"
+            "Export assignments as a .ics file that can be imported\n"
             "into Google Calendar, Apple Calendar, or any other calendar app.\n\n"
             "Each assignment becomes a 30-minute event ending at the due time,\n"
             "with a 1-day reminder alarm. A stable UID based on the assignment\n"
             "id means re-importing updates existing events instead of duplicating\n"
-            "them.\n\n"
-            "Not yet implemented."
+            "them. Two modes:\n\n"
+            "  --from-samples\n"
+            "      Export every samples/assignments_*.html file offline.\n"
+            "      No cookie needed.\n\n"
+            "  --semester YEARSEM\n"
+            "      Fetch live data from MyCourseVille for the given semester.\n"
+            "      Requires MCV_SESSION to be set.\n\n"
+            "By default only upcoming assignments (due now or later) are exported.\n"
+            "Use --include-past to export everything."
+        ),
+        epilog=(
+            "Examples:\n"
+            "  mcv-sync export --from-samples --out deadlines.ics\n"
+            "  mcv-sync export --from-samples --include-past --out deadlines.ics\n"
+            "  mcv-sync export --semester 2026/1 --out deadlines.ics\n"
+            "  mcv-sync export --semester 2026/1 --include-past --out deadlines.ics"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -494,18 +593,28 @@ def main(argv: list[str] | None = None) -> int:
     p_export.add_argument(
         "--semester",
         metavar="YEARSEM",
-        help="Semester to export, e.g. 2026/1. Required for live mode.",
+        help=(
+            "Export live data for this semester, e.g. 2026/1. "
+            "Run selftest-login to see available values. "
+            "Cannot be combined with --from-samples."
+        ),
     )
     p_export.add_argument(
         "--from-samples",
         action="store_true",
         default=False,
-        help="Export from saved samples instead of fetching live.",
+        help=(
+            "Export samples/assignments_*.html offline instead of fetching live. "
+            "No MCV_SESSION required."
+        ),
     )
     p_export.add_argument(
         "--include-past",
         action="store_true",
-        help="Include assignments with past due dates.",
+        help=(
+            "Include assignments whose due date is already past. "
+            "Default: export only assignments due now or later."
+        ),
     )
 
     p_sync = sub.add_parser(
@@ -588,6 +697,9 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 1
+
+    if args.command == "export":
+        return _cmd_export(args)
 
     print("(Subcommand placeholder – implement with the corresponding task)")
     return 0
