@@ -10,6 +10,7 @@ export_ics(assignments, course_names, path) -> None
 """
 
 import hashlib
+import re
 import warnings
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -33,6 +34,11 @@ _EVENT_DURATION = timedelta(minutes=30)
 # PRODID string identifies this tool in the iCalendar header.
 _PRODID = "-//mcv-sync//MyCourseVille Assignment Export//EN"
 
+# Matches a trailing "[Section ...]" suffix, e.g. " [Section 71]".
+# Only the trailing bracketed section marker is stripped; anything else
+# (including non-trailing brackets) is left untouched.
+_SECTION_SUFFIX_RE = re.compile(r"\s*\[\s*section\b[^\[\]]*\]\s*$", re.IGNORECASE)
+
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -46,6 +52,21 @@ def _uid(dedup_key: str) -> str:
     """
     digest = hashlib.sha256(dedup_key.encode()).hexdigest()
     return f"{digest}@mcv-sync"
+
+
+def _short_course_name(name: str) -> str:
+    """Strip a trailing "[Section ...]" suffix from a course name.
+
+    Only a trailing bracketed section marker is removed; the rest of the
+    name is left untouched. Names without such a suffix are returned as-is.
+
+    Args:
+        name: Full course name, e.g. "BIRDWATCHING AND CONSERVATION [Section 71]".
+
+    Returns:
+        The name without the section suffix, e.g. "BIRDWATCHING AND CONSERVATION".
+    """
+    return _SECTION_SUFFIX_RE.sub("", name)
 
 
 def _to_event(
@@ -62,9 +83,10 @@ def _to_event(
 
     Returns:
         An ics Event ending at the due time, starting 30 minutes before,
-        with a 1-day display alarm.
+        with a 1-day display alarm. The event title is "[COURSE] title"
+        using the section-stripped course name, in full.
     """
-    course_label = course_names.get(a.course_id, a.course_id)
+    course_label = _short_course_name(course_names.get(a.course_id, a.course_id))
     summary = f"[{course_label}] {a.title}"
 
     description = a.url
@@ -96,8 +118,9 @@ def build_ics(
     Args:
         assignments:  Assignments to export.
         course_names: Optional mapping of course_id -> display name. When
-                      provided the event summary is "[COURSE NAME] title";
-                      otherwise the course id is used as the label.
+                      provided the event summary is "[COURSE] title" with the
+                      trailing "[Section ...]" part removed from the course
+                      name; otherwise the course id is used as the label.
 
     Returns:
         A complete iCalendar string (CRLF line endings, UTF-8).

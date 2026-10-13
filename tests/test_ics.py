@@ -8,7 +8,12 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from mcvsync.models import Assignment
-from mcvsync.outputs.ics import build_ics, export_ics, _uid
+from mcvsync.outputs.ics import (
+    build_ics,
+    export_ics,
+    _uid,
+    _short_course_name,
+)
 
 BANGKOK = ZoneInfo("Asia/Bangkok")
 
@@ -186,6 +191,44 @@ class TestBuildIcs:
         with warnings.catch_warnings():
             warnings.simplefilter("error", FutureWarning)
             build_ics([_make_assignment()])
+
+
+# ---------------------------------------------------------------------------
+# _short_course_name
+# ---------------------------------------------------------------------------
+
+class TestShortCourseName:
+    def test_strips_section_suffix(self) -> None:
+        assert (
+            _short_course_name("BIRDWATCHING AND CONSERVATION [Section 71]")
+            == "BIRDWATCHING AND CONSERVATION"
+        )
+
+    def test_leaves_name_without_suffix_untouched(self) -> None:
+        assert _short_course_name("CALCULUS I") == "CALCULUS I"
+
+    def test_leaves_non_trailing_brackets_untouched(self) -> None:
+        assert _short_course_name("DATA [2024] STRUCTURES") == "DATA [2024] STRUCTURES"
+
+    def test_leaves_trailing_non_section_brackets_untouched(self) -> None:
+        assert _short_course_name("PHYSICS [Lab]") == "PHYSICS [Lab]"
+
+    def test_case_insensitive_section(self) -> None:
+        assert _short_course_name("CHEMISTRY [section 3]") == "CHEMISTRY"
+
+    def test_build_ics_uses_full_title_without_truncation(self) -> None:
+        a = _make_assignment(title="T" * 100)
+        ics = _unfold(build_ics([a], course_names=COURSE_NAMES))
+        m = re.search(r"SUMMARY:(.+?)\r", ics)
+        assert m is not None
+        assert m.group(1) == f"[BIRDWATCHING AND CONSERVATION] {'T' * 100}"
+
+    def test_build_ics_strips_section_in_summary(self) -> None:
+        a = _make_assignment()
+        names = {"86310": "BIRDWATCHING AND CONSERVATION [Section 71]"}
+        ics = _unfold(build_ics([a], course_names=names))
+        assert "SUMMARY:[BIRDWATCHING AND CONSERVATION] Test Assignment" in ics
+        assert "[Section 71]" not in ics.split("SUMMARY:")[1].split("\r\n")[0]
 
 
 # ---------------------------------------------------------------------------
