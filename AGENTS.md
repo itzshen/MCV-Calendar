@@ -23,7 +23,7 @@ The full plan, with endpoints, HTML structure, data model and task list, is in *
 ## Hard rules
 
 - **Do not push.** Commits are fine; only push when the owner asks.
-- **Never hard-code, print, log or commit credentials, cookies or tokens.** The MCV session cookie value is as sensitive as a password: read it only from the `MCV_SESSION` environment variable (or `getpass` if unset), never from a command-line flag, and never print or log it, not even partially.
+- **Never hard-code, print, log or commit credentials, cookies or tokens.** The MCV session cookie value is as sensitive as a password: read it only from the `MCV_SESSION` environment variable, the MCV Cookie Helper extension receiver in memory (loopback only, only while a command runs, P1c), or a hidden `getpass` prompt (raw value or pasted cURL) — never from a command-line flag, never persisted to disk, and never print or log it, not even partially.
 - **Password login is gone.** `/api/chulalogin` returns 404, so authentication uses the owner's browser session cookie (PLAN.md §3.0). Do not implement or reintroduce password login, and do not ask for the MCV username or password.
 - **Never run commands that use the real session cookie** (parents or subagents). `MCV_SESSION` is set only in the owner's own terminal. Write the code and offline tests (mocked responses or files in `samples/`), then tell the owner which live command to run and what to report back.
 - **Do not guess HTML or JSON structure.** Write selectors only against real files in `samples/`. You may read `samples/` locally to test; never paste their contents into chat or commit messages.

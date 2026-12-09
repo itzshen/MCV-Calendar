@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import logging
-import os
 import sys
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
@@ -12,10 +11,10 @@ from typing import TYPE_CHECKING
 import requests
 
 from mcvsync.auth import (
-    DEFAULT_COOKIE_NAME,
+    ResolvedSessionCookie,
     SessionExpiredError,
-    get_session_value,
     make_session,
+    resolve_session_cookie,
     validate_session,
 )
 from mcvsync.dates import BANGKOK
@@ -52,10 +51,10 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _cmd_selftest(_args: argparse.Namespace) -> int:
-    semesters = _session()[1]
-    cookie = os.environ.get("MCV_SESSION_COOKIE_NAME", DEFAULT_COOKIE_NAME)
+    _, semesters, resolved = _session()
     print(f"OK: session valid ({len(semesters)} semester(s) found)")
-    print(f"Cookie name in use: {cookie}")
+    print(f"Cookie name in use: {resolved.cookie_name}")
+    print(f"Cookie source: {resolved.source}")
     print(f"Semesters: {', '.join(semesters)}")
     return 0
 
@@ -63,7 +62,7 @@ def _cmd_selftest(_args: argparse.Namespace) -> int:
 def _cmd_save_samples(args: argparse.Namespace) -> int:
     if not (args.semester or args.course_id):
         raise SystemExit("Error: pass --semester YEARSEM or --course-id CV_CID.")
-    session, semesters = _session()
+    session, semesters, _resolved = _session()
     client = Client(session, args.delay)
     if args.course_id:
         paths = [save_assignments_page(client, args.course_id)]
@@ -93,10 +92,11 @@ def _cmd_export(args: argparse.Namespace) -> int:
     return 0
 
 
-def _session() -> tuple[requests.Session, list[str]]:
+def _session() -> tuple[requests.Session, list[str], ResolvedSessionCookie]:
     """Build and validate an authenticated MCV session."""
-    session = make_session(get_session_value())
-    return session, validate_session(session)
+    resolved = resolve_session_cookie()
+    session = make_session(resolved.value, resolved.cookie_name)
+    return session, validate_session(session), resolved
 
 
 def _source(args: argparse.Namespace) -> Source:
@@ -105,7 +105,7 @@ def _source(args: argparse.Namespace) -> Source:
         raise SystemExit("Error: pass exactly one of --from-samples or --semester YEARSEM.")
     if args.from_samples:
         return Samples()
-    session, semesters = _session()
+    session, semesters, _resolved = _session()
     if args.semester not in semesters:
         raise SystemExit(_unknown_semester(args.semester, semesters))
     return Live(session, args.semester, args.delay)
@@ -207,7 +207,8 @@ def _parser() -> argparse.ArgumentParser:
         "selftest-login",
         parents=[shared],
         help="validate the MCV session cookie",
-        description="Reads MCV_SESSION (or prompts) and prints the visible semesters.",
+        description="Uses MCV_SESSION, the MCV Helper extension click, or a "
+        "hidden prompt (raw value or pasted cURL), then prints the semesters.",
     )
 
     samples = sub.add_parser(

@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "name": "MCV Cookie Helper",
+  "version": "0.1.0",
+  "description": "Sends the logged-in MyCourseVille session cookie to the local mcv-sync receiver.",
+  "permissions": ["cookies"],
+  "host_permissions": [
+    "https://mycourseville.com/*",
+    "https://*.mycourseville.com/*",
+    "http://127.0.0.1:18765/*"
+  ],
+  "action": {
+    "default_title": "Send MCV session to mcv-sync",
+    "default_popup": "popup.html"
+  }
+}

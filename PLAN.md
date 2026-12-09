@@ -34,7 +34,7 @@ Verified from the owner's browser (DevTools, logged in):
 
 How the Python prototype authenticates:
 1. The owner logs in to MCV in their own browser and copies **only the value** of the `SESSeb912…` cookie (DevTools → Network → first request → Cookies tab).
-2. The owner sets it as an environment variable in their own terminal: `MCV_SESSION` (cmd: `set "MCV_SESSION=..."`; PowerShell: `$env:MCV_SESSION='...'`). The cookie name defaults to `SESSeb912a58562fbbdf6ad5e9a19524d1c0` and can be overridden with `MCV_SESSION_COOKIE_NAME`. If `MCV_SESSION` is unset, prompt with `getpass` (hidden input).
+2. Resolution order (P1c): (a) `MCV_SESSION` environment variable if set (cmd: `set "MCV_SESSION=..."`; PowerShell: `$env:MCV_SESSION='...'`) — wins immediately, no waiting; (b) otherwise the MCV Cookie Helper extension receiver: the program listens on `127.0.0.1:18765` for up to 60 s (Enter skips) while the owner clicks the extension in the Chrome profile they are logged into MCV with, which reads the cookie via `chrome.cookies` and POSTs it over loopback (in memory only); (c) otherwise a hidden `getpass` prompt accepting either the raw cookie value or a pasted Copy-as-cURL command (Network tab → right-click the `?q=courseville/ajax/...` request → Copy → Copy as cURL), from which the `SESS…` pair is extracted. The cookie name defaults to `SESSeb912a58562fbbdf6ad5e9a19524d1c0` and can be overridden with `MCV_SESSION_COOKIE_NAME` (for env/prompt sources; the extension sends whatever `SESS…` cookie it finds).
 3. The code builds a `requests.Session`, sets that cookie for `www.mycourseville.com` plus `has_js=1`, GETs `/?q=courseville&type=course&role=all`, and validates that the response is a logged-in page.
 4. If validation fails, raise `SessionExpiredError("MCV session is missing or expired. Log in in your browser and copy a fresh cookie value.")`. Do not retry, and never fall back to password login.
 
@@ -202,7 +202,7 @@ The assignments page only contains the **first 5 rows**. Under the table it show
 
 ## 4. Rules for the executing agent
 
-1. **Never hard-code, log, print, or commit credentials, cookies, or tokens.** The MCV session cookie value is as sensitive as a password: read it only from the `MCV_SESSION` environment variable (or `getpass` if unset), never from a command-line flag, and never print or log it, not even partially. Add a `.gitignore` that excludes `.env`, `samples/`, `*.cookies`, `token.json`, `credentials.json`, and `state.json`.
+1. **Never hard-code, log, print, or commit credentials, cookies, or tokens.** The MCV session cookie value is as sensitive as a password: read it only from the `MCV_SESSION` environment variable, the MCV Cookie Helper extension receiver in memory (loopback only, only while a command runs, P1c), or `getpass` (raw value or pasted cURL), never persisted to disk, never from a command-line flag, and never print or log it, not even partially. Add a `.gitignore` that excludes `.env`, `samples/`, `*.cookies`, `token.json`, `credentials.json`, and `state.json`.
 2. **Do one task at a time.** Finish its acceptance criteria, then stop and report. Do not start the next task.
 3. **Do not guess HTML structure.** Selectors must be written against real saved files in `samples/`. If a sample file is missing, stop and ask the user to provide it.
 4. **Be polite to the server:** add a configurable delay between requests (default 3 seconds, adjustable with `--delay`), fetch only the current semester's courses, never loop-hammer, and cache fetched HTML to disk during development.
@@ -248,6 +248,7 @@ mcv-sync/
   src/mcvsync/
     __init__.py
     auth.py                # session-cookie auth -> requests.Session
+    extension_cookie.py    # loopback receiver for MCV Cookie Helper (P1c)
     dates.py               # MCV due string -> aware datetime
     fetch.py               # HTTP, load(Samples | Live) -> Snapshot, save samples
     ics.py                 # .ics export
@@ -286,6 +287,27 @@ Password login is gone (`/api/chulalogin` returns 404). Implement Section 3.0. *
 - Offline unit tests for `validate_session` using mocked responses (no network, no real cookie).
 - Keep the `selftest-login` CLI command name.
 - **Done when:** `mcv-sync selftest-login` (run by the **owner**, not the agent) prints "OK: session valid" with the number of semesters found and the *names* (not values) of cookies in use; with a wrong value it prints the expiry message and exits non-zero; offline tests pass.
+
+#### P1b. Automatic Chrome cookie fetch (`browser_cookies.py`)
+Fetch the session cookie automatically from the owner's Chrome cookie store instead of manual DevTools copying. Resolution order: Chrome → `MCV_SESSION` → `getpass`.
+- On Windows, scan Chrome profiles (`Default\Network\Cookies`, legacy `Default\Cookies`, `Profile N\...`) for an unexpired MCV `SESS…` cookie (name from `MCV_SESSION_COOKIE_NAME` or discovered by host `mycourseville.com`). Copy the (possibly locked) DB plus `-wal`/`-shm` sidecars to a temp dir, read, and delete — the value is held in memory only.
+- Decrypt `v10` values: AES key from `Local State` (`os_crypt.encrypted_key`, base64, `DPAPI` prefix stripped) unwrapped with DPAPI (`CryptUnprotectData` via stdlib `ctypes`), then AES-256-GCM via `cryptography` (Windows-only dependency). Plaintext `value` rows (older Chrome) need no key.
+- `v20` (Chrome app-bound encryption, ≥127) cannot be decrypted by another process: raise a specific error naming that fact — never attempt an elevation workaround — and let `auth.resolve_session_cookie()` fall back to env/`getpass`. Debug logging may show the 3-byte prefix category (`v10`/`v20`) only; never the value, key, or any partial secret.
+- `selftest-login` additionally prints the cookie source (`browser (Chrome)` / `environment (MCV_SESSION)` / `prompt`) and the resolved cookie name.
+- Offline tests only: fake SQLite DBs with real AES-GCM `v10` rows and a stubbed DPAPI step, expired/other-host rows, `v20` rejection, temp-copy behaviour, and resolution-order tests. The agent never runs the live fetch.
+- Real-Chrome findings (owner-authorized fetch-only probe, 2026-12-09): while Chrome is running its `Cookies` DB is OS-locked — file copy, `mode=ro`, and `immutable=1` all fail — so auto-fetch only works with Chrome fully closed, and the error message now says so. The owner's `Local State` contains `app_bound_encrypted_key` (Chrome 158), so the MCV cookie is very likely `v20` and therefore **not decryptable** by Option A even with Chrome closed; prefix/decrypt remains unverified until the owner closes Chrome and reruns `selftest-login -v`.
+- **Superseded by P1c below** (Option A blocked on Chrome 158). The DB-fetch implementation (`browser_cookies.py` + `cryptography`) was deleted in P1c Stage-4 cleanup after live verification; it remains recoverable from git history.
+
+#### P1c. Cookie-helper extension + loopback receiver (`extension/`, `extension_cookie.py`)
+Fetch the session cookie via a tiny MV3 extension instead of copying it manually. The extension runs inside Chrome, so `chrome.cookies.getAll()` returns the plaintext cookie (Chrome decrypts internally; `v20`/DB-lock/`HttpOnly` do not apply), and POSTs it to a one-shot Python receiver.
+- `extension/manifest.json`/`popup.html`/`popup.js`: `cookies` permission; host permissions for MCV and `http://127.0.0.1:18765/*`. One button: find the unexpired `SESS…` cookie for `mycourseville.com` (prefer `www.`), POST `{name, value}` JSON with header `X-MCVSync-Token: mcv-sync-chrome-helper` (a non-secret anti-CSRF marker; a website cannot set custom headers without a CORS preflight). Popup shows outcome only, never the value. Install once per Chrome profile via `chrome://extensions` → Load unpacked.
+- `extension_cookie.receive_extension_cookie(timeout=60)`: binds `127.0.0.1:18765` only, only during one resolve; validates path/token/origin/body-size/JSON (`SESS…` name, non-empty value); always shuts down afterwards; value in memory only, never logged. Enter-to-skip on Windows (`msvcrt.kbhit`); port-busy/timeout fall through.
+- Resolution order in `auth.resolve_session_cookie()`: `MCV_SESSION` env (immediate win, no waiting) → extension receiver → hidden prompt accepting a raw value or a pasted Copy-as-cURL (pure parser `auth.parse_pasted_cookie`; cURL without a `SESS…` cookie is a clear one-shot error). Source label `extension (Chrome helper)`; `selftest-login` prints name + source as before.
+- Offline tests: receiver over loopback sockets on ephemeral ports (accept/reject/keep-waiting, timeout, skip, shutdown), cURL parser cases with fake values, resolution order, secret-never-logged. No real Chrome/cookie used by the agent.
+- The full-program extension remains PLAN Phase 2 (E0–E4) after Python P6; the helper's manifest/permissions/popup carry over, only the POST-to-receiver code is throwaway.
+- **Done when:** the **owner**, with `MCV_SESSION` unset, runs `mcv-sync selftest-login`, clicks the extension, and sees `OK: session valid` with `Cookie source: extension (Chrome helper)`; Enter-to-skip reaches the prompt; then Stage-4 cleanup deletes `browser_cookies.py` + `cryptography` and this task is ticked.
+- **Live-verified 2026-12-10:** owner's log shows `OK: session valid (54 semester(s) found)`, `Cookie source: extension (Chrome helper)`. Stage-4 cleanup done (DB-fetch module/tests and `cryptography` dependency removed). Note: initial "0 cookies found" in the extension was a wrong-profile install; the exact-name `cookies.get` fallback plus the fetch diagnostic in `popup.js` were added during troubleshooting and remain.
+- **Done when:** `mcv-sync selftest-login` (run by the **owner** in a terminal with `MCV_SESSION` unset) prints "OK: session valid" with `Cookie source: browser (Chrome)`; on a `v20` Chrome it instead reports the app-bound error and falls back without printing any secret, and P1b is re-decided (B/C) rather than hacked around.
 
 #### P2. Discovery: save raw HTML (`fetch.py`)
 - With the validated session from P1 (the **owner** runs the live command; the agent writes the code and offline tests only, see Rule 9), fetch and save into `samples/`: the semester list page (`/?q=courseville&type=course&role=all`, verified), the raw course JSON, one course page, and one assignments page. An assignment detail page is not needed.
@@ -405,6 +427,8 @@ Start only after Phase 1 parsing is solid. The parsing logic is ported to JS, an
 
 - [x] P0 Skeleton
 - [x] P1 Session-cookie auth
+- [ ] P1b Automatic Chrome cookie fetch — superseded by P1c (Chrome 158: DB locked while running + v20 app-bound)
+- [x] P1c Cookie-helper extension + receiver (live-verified by owner 2026-12-10)
 - [x] P2 Save samples (user reviews)
 - [x] P3 Date parsing
 - [x] P4 Parsers
