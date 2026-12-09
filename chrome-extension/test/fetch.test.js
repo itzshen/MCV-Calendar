@@ -278,6 +278,35 @@ test("a course that fails twice is reported while other courses still sync", asy
   assert.match(snapshot.failures[0].error, /HTTP 500/);
 });
 
+test("snapshot without a semester resolves the latest from the course list page", async () => {
+  const upcoming = assignment(3, "2026-10-06T16:59:00.000Z");
+  let yearsemSent = null;
+  const fetcher = createFetcher({
+    parseSemesters: async () => ({
+      current: "2026/1",
+      semesters: [
+        { value: "2027/2", label: "2027/2", selected: false },
+        { value: "2026/1", label: "2026/1", selected: false },
+      ],
+    }),
+    requestText: async (url, options = {}) => {
+      if (url.includes("cvhomepanel_get_filter")) {
+        yearsemSent = new URLSearchParams(options.body.toString()).get("yearsem");
+        return JSON.stringify({ data: [{ cv_cid: "1", title: "Course One" }] });
+      }
+      return "x".repeat(300);
+    },
+    parsePage: async () => ({ rows: rows([upcoming]), hasMore: false, hasTable: true }),
+    sleep: async () => {},
+    delayMs: 0,
+    now: () => NOW,
+  });
+  const snapshot = await fetcher.fetchSnapshot({});
+  assert.equal(yearsemSent, "2026/1");
+  assert.equal(snapshot.semester, "2026/1");
+  assert.deepEqual(snapshot.assignments, [upcoming]);
+});
+
 test("empty course list fails loudly", async () => {
   const { fetcher } = fakeFetcher({
     pageRows: rows([]),

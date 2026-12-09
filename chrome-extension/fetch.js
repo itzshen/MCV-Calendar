@@ -1,8 +1,10 @@
 // Snapshot fetching pipeline (mirror of fetch.py's load/fetch_rows rules).
 // Dependencies are injectable so the loop logic is testable without a browser.
 
-import { assignmentUrl, COURSES_JSON_URL, fetchText, LOADMORE_URL } from "./mcv.js";
-import { courseNames, loadMore, mergeRows, TABLE_ID } from "./parse.js";
+import {
+  assignmentUrl, COURSE_LIST_URL, COURSES_JSON_URL, fetchText, LOADMORE_URL,
+} from "./mcv.js";
+import { courseNames, latestSemester, loadMore, mergeRows, TABLE_ID } from "./parse.js";
 
 export const MAX_LOAD_MORE_CALLS = 50;
 const DEFAULT_DELAY_MS = 3000;
@@ -54,6 +56,7 @@ function allPast(rows, now) {
 export function createFetcher(deps = {}) {
   const requestText = deps.requestText || fetchText;
   const parsePage = deps.parsePage;
+  const parseSemesters = deps.parseSemesters || null;
   const onProgress = deps.onProgress || (() => {});
   const sleep = deps.sleep || ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
   const delayMs = deps.delayMs ?? DEFAULT_DELAY_MS;
@@ -126,23 +129,42 @@ export function createFetcher(deps = {}) {
     return { rows, hasTable: true };
   }
 
-  async function fetchSnapshot({ semester, includePast = false }) {
+  async function resolveLatestSemester() {
+    if (!parseSemesters) {
+      throw new Error("createFetcher requires a parseSemesters function to resolve the latest semester");
+    }
+    const text = expect(await request(COURSE_LIST_URL), "course list page");
+    const parsed = await parseSemesters(text);
+    const semesters = Array.isArray(parsed) ? parsed : parsed.semesters;
+    const current = Array.isArray(parsed) ? null : parsed.current;
+    const semester = latestSemester(semesters, current);
+    if (!semester) {
+      throw new Error(
+        "no semesters found on the MyCourseVille course list; the session may have expired",
+      );
+    }
+    return semester;
+  }
+
+  async function fetchSnapshot({ semester = null, includePast = false }) {
+    const yearsem = semester || await resolveLatestSemester();
     const text = expect(
       await request(COURSES_JSON_URL, {
         method: "POST",
-        body: new URLSearchParams({ yearsem: semester, role: "all", type: "course" }),
+        body: new URLSearchParams({ yearsem, role: "all", type: "course" }),
       }),
-      `course list ${semester}`,
+      `course list ${yearsem}`,
       10,
     );
     const courses = courseNames(text);
     if (Object.keys(courses).length === 0) {
-      throw new Error(`course list for ${semester}: empty; check the semester`);
+      throw new Error(`course list for ${yearsem}: empty; check the semester`);
     }
     const at = now();
     const courseIds = Object.keys(courses);
     await onProgress({
       phase: "courses",
+      semester: yearsem,
       completedCourses: 0,
       totalCourses: courseIds.length,
       assignmentsFound: 0,
@@ -209,6 +231,7 @@ export function createFetcher(deps = {}) {
       : rows.assignments.filter((a) => Date.parse(a.due) >= at.getTime());
     upcoming.sort((a, b) => Date.parse(a.due) - Date.parse(b.due));
     return {
+      semester: yearsem,
       courses,
       assignments: upcoming,
       unparsed: rows.unparsed,

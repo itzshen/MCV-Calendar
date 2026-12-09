@@ -6,8 +6,11 @@ import { JSDOM } from "jsdom";
 import {
   assignmentPageFromDocument,
   courseNames,
+  currentSemesterFromDocument,
+  latestSemester,
   loadMore,
   ParseError,
+  semestersFromDocument,
 } from "../parse.js";
 
 function page(body, { loadMoreButton = true } = {}) {
@@ -91,6 +94,31 @@ test("page without the table reports hasTable false and no rows", () => {
   assert.equal(parsed.hasTable, false);
   assert.deepEqual(parsed.rows.assignments, []);
   assert.equal(parsed.rows.shown, 0);
+});
+
+test("latestSemester prefers the select's data-value (MCV current), else the first option", () => {
+  const doc = new JSDOM(
+    '<select id="all-yearsem-select" data-value="2026/1">'
+    + '<option value="2027/2">2027/2</option>'
+    + '<option value="2026/2">2026/2</option>'
+    + '<option value="2026/1">2026/1</option>'
+    + '<option value="2009/1">2009/1</option>'
+    + "</select>",
+  ).window.document;
+  const semesters = semestersFromDocument(doc);
+  assert.deepEqual(semesters.map((s) => s.value), ["2027/2", "2026/2", "2026/1", "2009/1"]);
+  assert.equal(currentSemesterFromDocument(doc), "2026/1");
+  assert.equal(latestSemester(semesters, currentSemesterFromDocument(doc)), "2026/1");
+
+  const unmarked = new JSDOM(
+    '<select id="all-yearsem-select">'
+    + '<option value="2026/2"></option><option value="2026/1"></option>'
+    + "</select>",
+  ).window.document;
+  assert.equal(currentSemesterFromDocument(unmarked), null);
+  assert.equal(latestSemester(semestersFromDocument(unmarked), null), "2026/2");
+  assert.equal(latestSemester([], null), null);
+  assert.deepEqual(semestersFromDocument(new JSDOM("<p>x</p>").window.document), []);
 });
 
 test("loadMore parses success and all-done", () => {

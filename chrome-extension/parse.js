@@ -125,6 +125,39 @@ function rowsFromTable(table) {
   return rows;
 }
 
+export function semestersFromDocument(doc) {
+  const list = doc.querySelector("select#all-yearsem-select");
+  if (!list) {
+    return [];
+  }
+  return [...list.querySelectorAll("option")]
+    .map((option) => ({
+      value: option.value.trim(),
+      label: option.textContent.trim() || option.value.trim(),
+      // defaultSelected reflects the server-set selected attribute; the live
+      // `selected` property defaults to true for the first option regardless.
+      selected: option.defaultSelected,
+    }))
+    .filter((option) => option.value);
+}
+
+// MCV writes its current semester into the select's data-value attribute
+// (no option carries a selected attribute; the list is newest-first).
+export function currentSemesterFromDocument(doc) {
+  const value = doc.querySelector("select#all-yearsem-select")?.getAttribute("data-value");
+  return value?.trim() || null;
+}
+
+export function latestSemester(semesters, current = null) {
+  if (!semesters.length) {
+    return null;
+  }
+  if (current && semesters.some((s) => s.value === current)) {
+    return current;
+  }
+  return semesters[0].value;
+}
+
 export function assignmentPageFromDocument(doc) {
   const table = doc.querySelector(`table#${TABLE_ID}`);
   if (!table) {

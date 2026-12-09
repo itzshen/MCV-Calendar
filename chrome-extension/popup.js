@@ -1,4 +1,5 @@
 import { COURSE_LIST_URL, COURSES_JSON_URL, fetchText } from "./mcv.js";
+import { currentSemesterFromDocument, latestSemester, semestersFromDocument } from "./parse.js";
 
 let sessionReady = false;
 let fetchState = null;
@@ -7,6 +8,7 @@ let syncStatus = null;
 let syncRunning = false;
 let alarmInterval = null;
 let nextSyncAt = null;
+let latestSemesterValue = null;
 let renderedFetchedAt = null;
 
 function setStatus(text) {
@@ -157,16 +159,7 @@ async function loadSemesters() {
   try {
     const html = await fetchText(COURSE_LIST_URL);
     const doc = new DOMParser().parseFromString(html, "text/html");
-    const list = doc.querySelector("select#all-yearsem-select");
-    const options = list
-      ? [...list.querySelectorAll("option")]
-          .map((option) => ({
-            value: option.value.trim(),
-            label: option.textContent.trim() || option.value.trim(),
-            selected: option.selected,
-          }))
-          .filter((option) => option.value)
-      : [];
+    const options = semestersFromDocument(doc);
     if (options.length === 0) {
       setStatus("Please log in to MyCourseVille in this Chrome profile, then reopen the popup.");
       return;
@@ -177,26 +170,23 @@ async function loadSemesters() {
       el.textContent = option.label;
       select.appendChild(el);
     }
-    const stored = await chrome.storage.local.get("semester");
-    const wanted = options.find((o) => o.value === stored.semester)
-      || options.find((o) => o.selected)
-      || options[0];
-    select.value = wanted.value;
-    if (stored.semester !== wanted.value) {
-      await chrome.storage.local.set({ semester: wanted.value });
-    }
-    select.disabled = false;
+    // Always the latest (MCV-current) semester; the dropdown is display-only.
+    latestSemesterValue = latestSemester(options, currentSemesterFromDocument(doc));
+    select.value = latestSemesterValue;
     button.disabled = false;
     sessionReady = true;
     renderFetchView();
-    setStatus(`Logged in — ${options.length} semester(s) found. Choose a semester and fetch.`);
+    setStatus(
+      `Logged in — ${options.length} semester(s) found. `
+      + `Fetching always uses the latest semester (${latestSemesterValue}).`,
+    );
   } catch (err) {
     setStatus(`Could not reach MyCourseVille: ${err.message}`);
   }
 }
 
 async function fetchCourses() {
-  const semester = document.getElementById("semester").value;
+  const semester = latestSemesterValue || document.getElementById("semester").value;
   const list = document.getElementById("courses");
   list.replaceChildren();
   setStatus(`Fetching courses for ${semester}…`);
@@ -240,7 +230,6 @@ async function fetchAssignments() {
     // mid-fetch loses nothing.
     await chrome.runtime.sendMessage({
       type: "fetchAssignments",
-      semester: document.getElementById("semester").value,
       includePast: false,
     });
   } catch (err) {
@@ -266,9 +255,6 @@ async function syncCalendar() {
   }
 }
 
-document.getElementById("semester").addEventListener("change", async (event) => {
-  await chrome.storage.local.set({ semester: event.target.value });
-});
 document.getElementById("fetch").addEventListener("click", fetchCourses);
 document.getElementById("fetch-assignments").addEventListener("click", fetchAssignments);
 document.getElementById("sync").addEventListener("click", syncCalendar);

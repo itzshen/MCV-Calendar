@@ -25,12 +25,18 @@ async function parsePage(html) {
   return chrome.runtime.sendMessage({ type: "parsePage", html });
 }
 
+async function parseSemesters(html) {
+  await ensureOffscreen();
+  return chrome.runtime.sendMessage({ type: "parseSemesters", html });
+}
+
 // Progress and the final snapshot live in storage, not in the popup: the
 // popup closes on focus loss, but the service worker and storage do not.
 async function runFetch(semester, includePast) {
   let lastProgress = null;
   const fetcher = createFetcher({
     parsePage,
+    parseSemesters,
     onProgress: (progress) => {
       lastProgress = progress;
       return chrome.storage.local.set({
@@ -45,7 +51,13 @@ async function runFetch(semester, includePast) {
     },
   });
   await chrome.storage.local.set({
-    fetchState: { status: "running", semester, includePast, phase: "starting", updatedAt: Date.now() },
+    fetchState: {
+      status: "running",
+      semester: semester || "the latest semester",
+      includePast,
+      phase: "starting",
+      updatedAt: Date.now(),
+    },
   });
   try {
     const snapshot = await fetcher.fetchSnapshot({ semester, includePast });
@@ -194,15 +206,7 @@ async function armAlarm() {
 }
 
 async function executePipeline() {
-  const stored = await chrome.storage.local.get("semester");
-  if (!stored.semester) {
-    const error = "No semester selected yet. Open the popup once to choose one.";
-    await chrome.storage.local.set({
-      syncStatus: { status: "error", source: "alarm", at: Date.now(), error },
-    });
-    return { success: false, retryable: false };
-  }
-  const fetched = await runFetch(stored.semester, false);
+  const fetched = await runFetch(null, false);
   if (!fetched.ok) {
     return { success: false, retryable: true };
   }
