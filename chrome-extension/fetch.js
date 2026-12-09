@@ -6,7 +6,32 @@ import { courseNames, loadMore, mergeRows, TABLE_ID } from "./parse.js";
 
 export const MAX_LOAD_MORE_CALLS = 50;
 const DEFAULT_DELAY_MS = 3000;
+const DEFAULT_CONCURRENCY = 3;
 const RETRY_DELAY_MS = 2000;
+
+// Run fn over items with at most `limit` in flight, preserving input order.
+// A rejected fn is captured (not propagated) so siblings keep running.
+async function mapWithConcurrency(items, limit, fn) {
+  const results = new Array(items.length);
+  let nextIndex = 0;
+  async function worker() {
+    while (nextIndex < items.length) {
+      const index = nextIndex;
+      nextIndex += 1;
+      try {
+        results[index] = await fn(items[index], index);
+      } catch (err) {
+        results[index] = {
+          result: null,
+          failure: { courseId: items[index], error: err.message },
+        };
+      }
+    }
+  }
+  const lanes = Math.max(1, Math.min(limit, items.length));
+  await Promise.all(Array.from({ length: lanes }, () => worker()));
+  return results;
+}
 
 function emptyRows() {
   return { assignments: [], shown: 0, unparsed: 0, skipped: 0 };
@@ -32,6 +57,7 @@ export function createFetcher(deps = {}) {
   const onProgress = deps.onProgress || (() => {});
   const sleep = deps.sleep || ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
   const delayMs = deps.delayMs ?? DEFAULT_DELAY_MS;
+  const concurrency = deps.concurrency ?? DEFAULT_CONCURRENCY;
   const now = deps.now || (() => new Date());
   if (!parsePage) {
     throw new Error("createFetcher requires a parsePage function");
@@ -126,9 +152,10 @@ export function createFetcher(deps = {}) {
     let tablesSeen = 0;
     let failedCourses = 0;
 
-    // All courses run at once. A failed course sleeps, then reruns alone
-    // (other courses keep going); a second failure is reported in the
-    // snapshot instead of aborting the courses that succeeded.
+    // Courses run through a small lane pool (gentle on the server now that
+    // syncing is automatic). A failed course sleeps, then reruns alone in its
+    // lane; a second failure is reported in the snapshot instead of aborting
+    // the courses that succeeded.
     async function fetchCourse(courseId) {
       try {
         return { result: await fetchRows(courseId, { includePast, now: at }), failure: null };
@@ -145,7 +172,7 @@ export function createFetcher(deps = {}) {
       }
     }
 
-    const perCourse = await Promise.all(courseIds.map(async (courseId) => {
+    const perCourse = await mapWithConcurrency(courseIds, concurrency, async (courseId) => {
       const outcome = await fetchCourse(courseId);
       completedCourses += 1;
       if (outcome.result) {
@@ -166,7 +193,7 @@ export function createFetcher(deps = {}) {
         failedCourses,
       });
       return outcome;
-    }));
+    });
     const rows = perCourse.reduce(
       (acc, outcome) => (outcome.result ? mergeRows(acc, outcome.result.rows) : acc),
       emptyRows(),

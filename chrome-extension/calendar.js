@@ -54,6 +54,7 @@ export function createCalendarSync(deps) {
   }
   const getToken = deps.getToken;
   const refreshToken = deps.refreshToken || (async () => getToken(false));
+  const persistState = deps.persistState || null;
 
   async function sync({ snapshot, state = {}, calendarId = null, interactive = true }) {
     let token = await getToken(interactive);
@@ -116,6 +117,11 @@ export function createCalendarSync(deps) {
         due: action.assignment.due,
         title: action.assignment.title,
       };
+      // Persist after each mutation so a killed worker resumes idempotently
+      // instead of recreating events it already created.
+      if (persistState) {
+        await persistState({ ...nextState });
+      }
     }
 
     return { state: nextState, calendarId: calId, results };

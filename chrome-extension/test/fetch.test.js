@@ -184,7 +184,7 @@ test("progress events report phase, course position, and found count", async () 
   assert.equal(last.assignmentsFound, 1);
 });
 
-test("all courses fetch at once, results merged in order", async () => {
+test("courses fetch through a bounded 3-lane pool, results merged in order", async () => {
   let active = 0;
   let maxActive = 0;
   const courseIds = ["1", "2", "3", "4", "5", "6"];
@@ -215,7 +215,8 @@ test("all courses fetch at once, results merged in order", async () => {
   });
   const snapshot = await fetcher.fetchSnapshot({ semester: "2026/1" });
   assert.equal(snapshot.assignments.length, 6);
-  assert.equal(maxActive, 6);
+  assert.ok(maxActive > 1, `expected overlap, maxActive=${maxActive}`);
+  assert.ok(maxActive <= 3, `expected pool bound respected, maxActive=${maxActive}`);
 });
 
 test("a failed course sleeps 2s and reruns alone, then succeeds", async () => {

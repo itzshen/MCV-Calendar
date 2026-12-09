@@ -1,5 +1,10 @@
+import { countDueWithin } from "./badge.js";
 import { createCalendarSync } from "./calendar.js";
 import { createFetcher } from "./fetch.js";
+import { anchoredNext, isDue, RETRY_DELAY_MS } from "./schedule.js";
+
+const ALARM_NAME = "mcv-sync";
+const DEFAULT_INTERVAL_MINUTES = 180;
 
 let creatingOffscreen = null;
 
@@ -112,7 +117,7 @@ async function calendarRequest(token, method, path, body) {
   return { status: response.status, data };
 }
 
-async function runSync(interactive) {
+async function runSync(interactive, source = "manual") {
   try {
     const clientId = chrome.runtime.getManifest().oauth2?.client_id || "";
     if (!clientId || clientId.startsWith("REPLACE_WITH")) {
@@ -128,6 +133,7 @@ async function runSync(interactive) {
       request: calendarRequest,
       getToken: (wantInteractive) => getAuthToken(wantInteractive),
       refreshToken: () => getAuthToken(false, true),
+      persistState: (state) => chrome.storage.local.set({ syncState: state }),
     });
     const outcome = await syncer.sync({
       snapshot: stored.lastSnapshot,
@@ -137,6 +143,7 @@ async function runSync(interactive) {
     });
     const syncStatus = {
       status: "done",
+      source,
       at: Date.now(),
       ...outcome.results,
       snapshotFailures: stored.lastSnapshot.failures?.length ?? 0,
@@ -148,22 +155,165 @@ async function runSync(interactive) {
     });
     return { ok: true, syncStatus };
   } catch (err) {
-    const syncStatus = { status: "error", at: Date.now(), error: err.message };
+    const syncStatus = { status: "error", source, at: Date.now(), error: err.message };
     await chrome.storage.local.set({ syncStatus });
     return { ok: false, error: err.message };
   }
 }
+
+async function updateBadge() {
+  const stored = await chrome.storage.local.get("lastSnapshot");
+  const count = countDueWithin(stored.lastSnapshot, Date.now());
+  await chrome.action.setBadgeText({ text: count > 0 ? String(count > 99 ? "99+" : count) : "" });
+  await chrome.action.setBadgeBackgroundColor({ color: "#d93025" });
+}
+
+async function readSchedule() {
+  const stored = await chrome.storage.local.get(["syncIntervalMinutes", "nextSyncAt", "retryAt"]);
+  return {
+    interval: stored.syncIntervalMinutes ?? DEFAULT_INTERVAL_MINUTES,
+    nextSyncAt: stored.nextSyncAt ?? null,
+    retryAt: stored.retryAt ?? null,
+  };
+}
+
+async function armAlarm() {
+  const { interval, nextSyncAt, retryAt } = await readSchedule();
+  if (!interval) {
+    await chrome.alarms.clear(ALARM_NAME);
+    return;
+  }
+  let next = nextSyncAt;
+  if (!next) {
+    next = Date.now() + interval * 60 * 1000;
+    await chrome.storage.local.set({ nextSyncAt: next });
+  }
+  const candidates = [next, retryAt].filter((value) => value != null);
+  await chrome.alarms.clear(ALARM_NAME);
+  await chrome.alarms.create(ALARM_NAME, { when: Math.min(...candidates) });
+}
+
+async function executePipeline() {
+  const stored = await chrome.storage.local.get("semester");
+  if (!stored.semester) {
+    const error = "No semester selected yet. Open the popup once to choose one.";
+    await chrome.storage.local.set({
+      syncStatus: { status: "error", source: "alarm", at: Date.now(), error },
+    });
+    return { success: false, retryable: false };
+  }
+  const fetched = await runFetch(stored.semester, false);
+  if (!fetched.ok) {
+    return { success: false, retryable: true };
+  }
+  const synced = await runSync(false, "alarm");
+  return { success: synced.ok, retryable: true };
+}
+
+let autoSyncRunning = false;
+
+async function runAutoSync(reason) {
+  if (autoSyncRunning) {
+    return;
+  }
+  autoSyncRunning = true;
+  try {
+    const schedule = await readSchedule();
+    if (!schedule.interval) {
+      return;
+    }
+    const now = Date.now();
+    const patch = {};
+    if (reason === "retry") {
+      patch.retryAt = null;
+    } else if (schedule.nextSyncAt) {
+      // Consume the due slot up front; the cadence stays anchored.
+      patch.nextSyncAt = anchoredNext(schedule.nextSyncAt, schedule.interval, now);
+    }
+    if (Object.keys(patch).length > 0) {
+      await chrome.storage.local.set(patch);
+    }
+    const outcome = await executePipeline();
+    if (!outcome.success && outcome.retryable && reason !== "retry") {
+      const retryAt = Date.now() + RETRY_DELAY_MS;
+      const latest = await readSchedule();
+      if (!latest.nextSyncAt || retryAt < latest.nextSyncAt) {
+        await chrome.storage.local.set({ retryAt });
+      }
+    }
+    await updateBadge();
+  } finally {
+    autoSyncRunning = false;
+    await armAlarm();
+  }
+}
+
+async function setAlarmInterval(minutes) {
+  if (!minutes) {
+    await chrome.alarms.clear(ALARM_NAME);
+    await chrome.storage.local.set({ syncIntervalMinutes: 0, nextSyncAt: null, retryAt: null });
+    return { ok: true, nextSyncAt: null };
+  }
+  const nextSyncAt = Date.now() + minutes * 60 * 1000;
+  await chrome.storage.local.set({ syncIntervalMinutes: minutes, nextSyncAt, retryAt: null });
+  await armAlarm();
+  return { ok: true, nextSyncAt };
+}
+
+chrome.runtime.onInstalled.addListener(async () => {
+  const stored = await chrome.storage.local.get("syncIntervalMinutes");
+  if (stored.syncIntervalMinutes === undefined) {
+    await chrome.storage.local.set({ syncIntervalMinutes: DEFAULT_INTERVAL_MINUTES });
+  }
+  await armAlarm();
+  await updateBadge();
+});
+
+chrome.runtime.onStartup.addListener(async () => {
+  const { interval, nextSyncAt, retryAt } = await readSchedule();
+  if (!interval) {
+    await chrome.alarms.clear(ALARM_NAME);
+    return;
+  }
+  const now = Date.now();
+  if (isDue(retryAt, now) && !isDue(nextSyncAt, now)) {
+    await runAutoSync("retry");
+  } else if (isDue(nextSyncAt, now)) {
+    // Missed while Chrome was closed: catch up immediately on open.
+    await runAutoSync("alarm");
+  } else {
+    await armAlarm();
+  }
+  await updateBadge();
+});
+
+chrome.alarms.onAlarm.addListener(async (alarm) => {
+  if (alarm.name !== ALARM_NAME) {
+    return;
+  }
+  const { retryAt, nextSyncAt } = await readSchedule();
+  const now = Date.now();
+  const reason = isDue(retryAt, now) && !isDue(nextSyncAt, now) ? "retry" : "alarm";
+  await runAutoSync(reason);
+});
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (!message) {
     return false;
   }
   if (message.type === "fetchAssignments") {
-    runFetch(message.semester, Boolean(message.includePast)).then(sendResponse);
+    runFetch(message.semester, Boolean(message.includePast)).then(async (result) => {
+      await updateBadge();
+      sendResponse(result);
+    });
     return true;
   }
   if (message.type === "syncCalendar") {
     runSync(Boolean(message.interactive)).then(sendResponse);
+    return true;
+  }
+  if (message.type === "setAlarmInterval") {
+    setAlarmInterval(Number(message.minutes)).then(sendResponse);
     return true;
   }
   return false;

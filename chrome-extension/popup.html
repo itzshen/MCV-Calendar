@@ -21,6 +21,15 @@
     <ul id="assignments"></ul>
     <button id="sync" type="button" disabled>Sync to Google Calendar</button>
     <p id="sync-status"></p>
+    <label for="alarm-interval">Automatic sync</label>
+    <select id="alarm-interval">
+      <option value="0">Off</option>
+      <option value="60">Every 1 hour</option>
+      <option value="180" selected>Every 3 hours</option>
+      <option value="360">Every 6 hours</option>
+      <option value="720">Every 12 hours</option>
+    </select>
+    <p id="alarm-status"></p>
     <script type="module" src="popup.js"></script>
   </body>
 </html>

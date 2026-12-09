@@ -48,7 +48,7 @@ test("planSync classifies create/update/skip/orphan", () => {
 });
 
 // Fake Calendar API. `overrides` may script per-call responses.
-function fakeSync({ calendarFound = true, onRequest } = {}) {
+function fakeSync({ calendarFound = true, onRequest, persistState } = {}) {
   const calls = [];
   let created = 0;
   const request = async (token, method, path, body) => {
@@ -73,6 +73,7 @@ function fakeSync({ calendarFound = true, onRequest } = {}) {
     request,
     getToken: async () => "tok-1",
     refreshToken: async () => "tok-2",
+    persistState,
   });
   return { syncer, calls };
 }
@@ -138,6 +139,26 @@ test("401 refreshes the token once and retries", async () => {
   const outcome = await syncer.sync({ snapshot, state: {}, calendarId: "cal1" });
   assert.equal(outcome.results.created, 1);
   assert.equal(posts, 2);
+});
+
+test("state is persisted after each successful mutation, so a failure resumes cleanly", async () => {
+  const persisted = [];
+  let posts = 0;
+  const { syncer } = fakeSync({
+    persistState: async (state) => { persisted.push(JSON.parse(JSON.stringify(state))); },
+    onRequest: async (_token, method) => {
+      if (method !== "POST") return null;
+      posts += 1;
+      return posts === 2 ? { status: 500, data: { error: { message: "boom" } } } : null;
+    },
+  });
+  const snapshot = { courses: COURSES, assignments: [assignment(1, DUE), assignment(2, DUE)] };
+  await assert.rejects(
+    syncer.sync({ snapshot, state: {}, calendarId: "cal1" }),
+    /HTTP 500|boom/,
+  );
+  assert.equal(persisted.length, 1);
+  assert.equal(persisted[0]["1:1"].eventId, "ev-new-1");
 });
 
 test("missing MCV Deadlines calendar gives an actionable error", async () => {

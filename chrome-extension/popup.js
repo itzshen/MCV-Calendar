@@ -5,6 +5,8 @@ let fetchState = null;
 let lastSnapshot = null;
 let syncStatus = null;
 let syncRunning = false;
+let alarmInterval = null;
+let nextSyncAt = null;
 let renderedFetchedAt = null;
 
 function setStatus(text) {
@@ -44,7 +46,7 @@ function renderSyncView() {
   if (syncStatus.status !== "done") {
     return;
   }
-  let text = `Synced ${new Date(syncStatus.at).toLocaleTimeString()}: `
+  let text = `Synced ${new Date(syncStatus.at).toLocaleTimeString()}${syncStatus.source === "alarm" ? " (automatic)" : ""}: `
     + `${syncStatus.created} created, ${syncStatus.updated} updated, ${syncStatus.skipped} unchanged.`;
   if (syncStatus.orphans?.length) {
     const shown = syncStatus.orphans.slice(0, 5).join(", ");
@@ -56,6 +58,23 @@ function renderSyncView() {
     text += ` Snapshot had ${syncStatus.snapshotFailures} failed course(s); their assignments were not synced.`;
   }
   status.textContent = text;
+}
+
+function renderAlarmView() {
+  const select = document.getElementById("alarm-interval");
+  const status = document.getElementById("alarm-status");
+  if (document.activeElement !== select && alarmInterval != null) {
+    select.value = String(alarmInterval);
+  }
+  const minutes = Number(select.value);
+  if (!minutes) {
+    status.textContent = "Automatic sync is off.";
+    return;
+  }
+  const label = select.options[select.selectedIndex]?.textContent || "";
+  status.textContent = `${label.toLowerCase()}`
+    + (nextSyncAt ? ` · next ${new Date(nextSyncAt).toLocaleTimeString()}` : "")
+    + ".";
 }
 
 function renderFetchView() {
@@ -101,13 +120,18 @@ function renderFetchView() {
       + `Fetched ${new Date(snapshot.fetchedAt).toLocaleTimeString()}.`;
   }
   renderSyncView();
+  renderAlarmView();
 }
 
 async function loadFetchView() {
-  const stored = await chrome.storage.local.get(["fetchState", "lastSnapshot", "syncStatus"]);
+  const stored = await chrome.storage.local.get(
+    ["fetchState", "lastSnapshot", "syncStatus", "syncIntervalMinutes", "nextSyncAt"],
+  );
   fetchState = stored.fetchState ?? null;
   lastSnapshot = stored.lastSnapshot ?? null;
   syncStatus = stored.syncStatus ?? null;
+  alarmInterval = stored.syncIntervalMinutes ?? 180;
+  nextSyncAt = stored.nextSyncAt ?? null;
   renderFetchView();
 }
 
@@ -119,7 +143,12 @@ chrome.storage.onChanged.addListener((changes, area) => {
     syncStatus = changes.syncStatus.newValue ?? null;
     syncRunning = false;
   }
-  if (changes.fetchState || changes.lastSnapshot || changes.syncStatus) renderFetchView();
+  if (changes.syncIntervalMinutes) alarmInterval = changes.syncIntervalMinutes.newValue ?? 0;
+  if (changes.nextSyncAt) nextSyncAt = changes.nextSyncAt.newValue ?? null;
+  if (
+    changes.fetchState || changes.lastSnapshot || changes.syncStatus
+    || changes.syncIntervalMinutes || changes.nextSyncAt
+  ) renderFetchView();
 });
 
 async function loadSemesters() {
@@ -153,6 +182,9 @@ async function loadSemesters() {
       || options.find((o) => o.selected)
       || options[0];
     select.value = wanted.value;
+    if (stored.semester !== wanted.value) {
+      await chrome.storage.local.set({ semester: wanted.value });
+    }
     select.disabled = false;
     button.disabled = false;
     sessionReady = true;
@@ -240,5 +272,16 @@ document.getElementById("semester").addEventListener("change", async (event) => 
 document.getElementById("fetch").addEventListener("click", fetchCourses);
 document.getElementById("fetch-assignments").addEventListener("click", fetchAssignments);
 document.getElementById("sync").addEventListener("click", syncCalendar);
+document.getElementById("alarm-interval").addEventListener("change", async (event) => {
+  const minutes = Number(event.target.value);
+  alarmInterval = minutes;
+  try {
+    const response = await chrome.runtime.sendMessage({ type: "setAlarmInterval", minutes });
+    nextSyncAt = response?.nextSyncAt ?? null;
+  } catch {
+    nextSyncAt = null;
+  }
+  renderAlarmView();
+});
 loadFetchView();
 loadSemesters();
