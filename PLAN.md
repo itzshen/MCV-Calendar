@@ -439,5 +439,5 @@ Start only after Phase 1 parsing is solid. The parsing logic is ported to JS, an
 - [x] E0 Extension skeleton
 - [x] E1 Session fetch
 - [x] E2 JS parsers
-- [ ] E3 Calendar via identity
+- [x] E3 Calendar via identity
 - [ ] E4 Alarms and polish

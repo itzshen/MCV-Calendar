@@ -3,8 +3,18 @@
   "name": "MCV Sync",
   "version": "0.1.0",
   "description": "Syncs MyCourseVille assignment deadlines to Google Calendar.",
-  "permissions": ["offscreen", "storage"],
-  "host_permissions": ["https://www.mycourseville.com/*"],
+  "permissions": ["identity", "offscreen", "storage"],
+  "host_permissions": [
+    "https://www.mycourseville.com/*",
+    "https://www.googleapis.com/*"
+  ],
+  "oauth2": {
+    "client_id": "735206308429-jacaftgf19mbo7t7a1h5jellfcm4u57j.apps.googleusercontent.com",
+    "scopes": [
+      "https://www.googleapis.com/auth/calendar.events",
+      "https://www.googleapis.com/auth/calendar.calendarlist"
+    ]
+  },
   "background": {
     "service_worker": "background.js",
     "type": "module"
