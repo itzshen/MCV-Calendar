@@ -5,72 +5,45 @@
     <style>
       :root {
         color-scheme: light dark;
-        --bg: #ffffff;
-        --fg: #1a1a1a;
-        --muted: #595959;
-        --border: #d0d7de;
-        --surface: #f6f8fa;
-        --accent: #0969da;
-        --accent-fg: #ffffff;
-        --error: #b42318;
-        --ok: #067647;
+        --bg: #fff; --fg: #1a1a1a; --muted: #595959; --border: #d0d7de;
+        --surface: #f6f8fa; --accent: #0969da; --accent-fg: #fff;
+        --error: #b42318; --ok: #067647;
       }
       @media (prefers-color-scheme: dark) {
         :root {
-          --bg: #0d1117;
-          --fg: #e6edf3;
-          --muted: #9aa7b1;
-          --border: #30363d;
-          --surface: #161b22;
-          --accent: #1f6feb;
-          --error: #f85149;
-          --ok: #3fb950;
+          --bg: #0d1117; --fg: #e6edf3; --muted: #9aa7b1; --border: #30363d;
+          --surface: #161b22; --accent: #1f6feb; --error: #f85149; --ok: #3fb950;
         }
       }
       * { box-sizing: border-box; }
       body {
         font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
-        width: 340px;
-        max-height: 580px;
-        overflow-y: auto;
-        margin: 0;
-        padding: 12px;
-        background: var(--bg);
-        color: var(--fg);
-        font-size: 14px;
-        line-height: 1.4;
+        width: 340px; max-height: 580px; overflow-y: auto;
+        margin: 0; padding: 12px; background: var(--bg); color: var(--fg);
+        font-size: 14px; line-height: 1.4;
       }
       h1 { font-size: 16px; margin: 0 0 6px; }
       h2 {
-        font-size: 12px;
-        text-transform: uppercase;
-        letter-spacing: 0.04em;
-        color: var(--muted);
-        margin: 0 0 8px;
+        font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em;
+        color: var(--muted); margin: 0 0 8px;
       }
       section { border-top: 1px solid var(--border); padding-top: 12px; margin-top: 12px; }
       section:first-of-type { border-top: 0; margin-top: 4px; padding-top: 0; }
       label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 4px; }
       select, button { width: 100%; font: inherit; }
       select, button {
-        padding: 7px 10px;
-        border: 1px solid var(--border);
-        border-radius: 6px;
-        background: var(--surface);
-        color: var(--fg);
+        padding: 7px 10px; border: 1px solid var(--border); border-radius: 6px;
+        background: var(--surface); color: var(--fg);
       }
       button { cursor: pointer; margin-top: 8px; }
       button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); font-weight: 600; }
-      button.secondary { margin-top: 6px; font-size: 13px; }
       button:disabled { opacity: 0.5; cursor: not-allowed; }
-      #semester:disabled { opacity: 1; color: var(--muted); }
       button:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
       progress { width: 100%; margin-top: 8px; accent-color: var(--accent); }
       .status { white-space: pre-wrap; margin: 8px 0 0; font-size: 13px; overflow-wrap: anywhere; }
       .status:empty { display: none; }
       .status[data-kind="error"] { color: var(--error); }
       .status[data-kind="ok"] { color: var(--ok); }
-      .hint { font-size: 12px; color: var(--muted); margin: 4px 0 0; }
       ul { margin: 8px 0 0; padding-left: 18px; }
       ul:empty { display: none; }
       ul.scrollable { max-height: 220px; overflow-y: auto; border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px 6px 28px; }
@@ -78,29 +51,17 @@
       #assignments li:last-child { border-bottom: 0; }
       #assignments .due { display: block; font-size: 12px; color: var(--muted); }
       #assignments .empty { color: var(--muted); border-bottom: 0; }
-      #courses { font-size: 13px; color: var(--muted); }
     </style>
   </head>
   <body>
-    <header>
-      <h1>MCV Sync</h1>
-      <p id="status" class="status" role="status" aria-live="polite">Checking MyCourseVille session…</p>
-    </header>
-
-    <section>
-      <label for="semester">Semester</label>
-      <select id="semester" disabled></select>
-      <p class="hint">Fetching always uses the latest semester.</p>
-    </section>
+    <h1>MCV Sync</h1>
 
     <section>
       <h2>Upcoming assignments</h2>
-      <button id="fetch-assignments" class="primary" type="button" disabled>Fetch assignments</button>
+      <button id="fetch-assignments" class="primary" type="button">Fetch assignments</button>
       <progress id="fetch-progress" max="100" value="0" hidden aria-label="Fetch progress"></progress>
       <p id="assignments-status" class="status" aria-live="polite"></p>
       <ul id="assignments" class="scrollable"></ul>
-      <button id="fetch" class="secondary" type="button" disabled>Fetch courses only</button>
-      <ul id="courses"></ul>
     </section>
 
     <section>

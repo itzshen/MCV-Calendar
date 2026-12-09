@@ -1,301 +1,139 @@
-import { COURSE_LIST_URL, COURSES_JSON_URL, fetchText } from "./mcv.js";
-import { currentSemesterFromDocument, latestSemester, semestersFromDocument } from "./parse.js";
-
-let sessionReady = false;
-let fetchState = null;
-let lastSnapshot = null;
-let syncStatus = null;
-let syncRunning = false;
-let alarmInterval = null;
-let nextSyncAt = null;
-let latestSemesterValue = null;
-let renderedFetchedAt = null;
-
-function showStatus(el, text, kind = "info") {
-  el.textContent = text;
-  el.dataset.kind = kind;
+// Popup: renders entirely from the stored state the service worker writes;
+// it only sends fire-and-forget messages (fetch / sync / set interval).
+import { getStored, msgOf } from "./model.js";
+// eslint-disable-next-line @typescript-eslint/no-unnecessary-type-parameters -- one typed lookup helper; the assertion lives here only
+function byId(id) {
+    const el = document.getElementById(id);
+    if (el === null)
+        throw new Error(`missing element #${id}`);
+    return el;
 }
-
-function setStatus(text, kind = "info") {
-  showStatus(document.getElementById("status"), text, kind);
+const fetchBtn = byId("fetch-assignments");
+const syncBtn = byId("sync");
+const progress = byId("fetch-progress");
+const fetchStatus = byId("assignments-status");
+const syncStatusEl = byId("sync-status");
+const alarmStatus = byId("alarm-status");
+const alarmSel = byId("alarm-interval");
+const list = byId("assignments");
+let stored = {};
+let uiError = null;
+let renderedFetchedAt = -1;
+const ESCAPES = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+function esc(text) {
+    return text.replace(/[&<>"']/g, (c) => ESCAPES[c] ?? c);
 }
-
-function renderAssignmentList(snapshot) {
-  const list = document.getElementById("assignments");
-  list.replaceChildren();
-  if (snapshot.assignments.length === 0) {
-    const li = document.createElement("li");
-    li.className = "empty";
-    li.textContent = "No upcoming assignments.";
-    list.appendChild(li);
-  }
-  for (const a of snapshot.assignments.slice(0, 30)) {
-    const li = document.createElement("li");
-    const course = snapshot.courses[a.courseId] || a.courseId;
-    const due = document.createElement("span");
-    due.className = "due";
-    due.textContent = new Date(a.due).toLocaleString();
-    li.appendChild(due);
-    const title = document.createElement("span");
-    title.textContent = `[${course}] ${a.title}`;
-    li.appendChild(title);
-    list.appendChild(li);
-  }
-  renderedFetchedAt = snapshot.fetchedAt;
+function time(ms) {
+    return new Date(ms).toLocaleTimeString();
 }
-
-// The popup closes on focus loss, so fetch progress/result come from storage
-// (written by the service worker), never from awaiting the fetch here.
-function renderSyncView() {
-  const button = document.getElementById("sync");
-  const status = document.getElementById("sync-status");
-  const running = fetchState?.status === "running";
-  button.disabled = !sessionReady || running || syncRunning || !lastSnapshot;
-  if (syncRunning) {
-    showStatus(status, "Syncing to Google Calendar…");
-    return;
-  }
-  if (!syncStatus) {
-    return;
-  }
-  if (syncStatus.status === "error") {
-    showStatus(status, `Sync failed: ${syncStatus.error}`, "error");
-    return;
-  }
-  if (syncStatus.status !== "done") {
-    return;
-  }
-  let text = `Synced ${new Date(syncStatus.at).toLocaleTimeString()}${syncStatus.source === "alarm" ? " (automatic)" : ""}: `
-    + `${syncStatus.created} created, ${syncStatus.updated} updated, ${syncStatus.skipped} unchanged.`;
-  if (syncStatus.orphans?.length) {
-    const shown = syncStatus.orphans.slice(0, 5).join(", ");
-    const more = syncStatus.orphans.length - Math.min(5, syncStatus.orphans.length);
-    text += ` ${syncStatus.orphans.length} event(s) no longer on MCV (not deleted): ${shown}`
-      + `${more > 0 ? ` (+${more} more)` : ""}.`;
-  }
-  if (syncStatus.snapshotFailures) {
-    text += ` Snapshot had ${syncStatus.snapshotFailures} failed course(s); their assignments were not synced.`;
-  }
-  showStatus(status, text, "ok");
+function renderList(snapshot) {
+    renderedFetchedAt = snapshot.fetchedAt;
+    list.innerHTML = snapshot.assignments.length === 0
+        ? '<li class="empty">No upcoming assignments.</li>'
+        : snapshot.assignments.slice(0, 30)
+            .map((a) => `<li><span class="due">${esc(new Date(a.due).toLocaleString())}</span>`
+            + `<span>[${esc(snapshot.courses[a.courseId] ?? a.courseId)}] ${esc(a.title)}</span></li>`)
+            .join("");
 }
-
-function renderAlarmView() {
-  const select = document.getElementById("alarm-interval");
-  const status = document.getElementById("alarm-status");
-  if (document.activeElement !== select && alarmInterval != null) {
-    select.value = String(alarmInterval);
-  }
-  const minutes = Number(select.value);
-  if (!minutes) {
-    status.textContent = "Automatic sync is off.";
-    return;
-  }
-  const label = select.options[select.selectedIndex]?.textContent || "";
-  status.textContent = `${label.toLowerCase()}`
-    + (nextSyncAt ? ` · next ${new Date(nextSyncAt).toLocaleTimeString()}` : "")
-    + ".";
-}
-
-function renderFetchView() {
-  const button = document.getElementById("fetch-assignments");
-  const status = document.getElementById("assignments-status");
-  const progress = document.getElementById("fetch-progress");
-  const running = fetchState?.status === "running";
-  button.disabled = !sessionReady || running;
-
-  if (lastSnapshot && lastSnapshot.fetchedAt !== renderedFetchedAt) {
-    renderAssignmentList(lastSnapshot);
-  }
-
-  progress.hidden = !running;
-  if (running && fetchState.totalCourses > 0) {
-    progress.max = fetchState.totalCourses;
-    progress.value = fetchState.completedCourses ?? 0;
-  } else if (running) {
-    progress.removeAttribute("value"); // indeterminate while courses load
-  }
-
-  if (!fetchState) {
-    return;
-  }
-  if (running) {
-    if (fetchState.phase === "courses") {
-      showStatus(status, `Fetching assignments for ${fetchState.semester}: loading courses…`);
-    } else if (fetchState.phase === "assignments") {
-      showStatus(status, `Fetching assignments for ${fetchState.semester}: `
-        + `${fetchState.completedCourses ?? 0} of ${fetchState.totalCourses} courses done, `
-        + `${fetchState.assignmentsFound ?? 0} assignment(s) found so far`
-        + `${fetchState.failedCourses ? `, ${fetchState.failedCourses} failed` : ""}. `
-        + "Safe to switch tabs or close this popup — fetching continues.");
-    } else {
-      showStatus(status, `Fetching assignments for ${fetchState.semester}…`);
+function fetchText(state, snapshot) {
+    if (state === undefined)
+        return "";
+    switch (state.kind) {
+        case "running":
+            return state.total > 0
+                ? `Fetching assignments: ${String(state.done)} of ${String(state.total)} courses done…`
+                : "Fetching assignments: loading courses…";
+        case "error":
+            return `Fetch failed: ${state.error}`;
+        case "done": {
+            if (snapshot === undefined)
+                return "";
+            const failures = snapshot.failures.length === 0 ? ""
+                : ` Failed: ${snapshot.failures.map((f) => `${f.courseName} (${f.error})`).join("; ")}.`;
+            return `${String(snapshot.assignments.length)} upcoming assignment(s) for ${snapshot.semester}; `
+                + `${String(snapshot.unparsed)} unparsed, ${String(snapshot.skipped)} skipped.`
+                + `${failures} Fetched ${time(snapshot.fetchedAt)}.`;
+        }
     }
-    return;
-  }
-  if (fetchState.status === "error") {
-    showStatus(status, `Fetch failed: ${fetchState.error}`, "error");
-    return;
-  }
-  if (fetchState.status === "done" && lastSnapshot) {
-    const snapshot = lastSnapshot;
-    const more = snapshot.assignments.length - Math.min(30, snapshot.assignments.length);
-    showStatus(status, `${snapshot.assignments.length} upcoming assignment(s) for ${snapshot.semester}`
-      + `${more > 0 ? ` (showing first ${snapshot.assignments.length - more})` : ""}; `
-      + `${snapshot.unparsed} unparsed, ${snapshot.skipped} skipped. `
-      + (snapshot.failures?.length
-        ? `Failed: ${snapshot.failures.map((f) => `${f.courseName} (${f.error})`).join("; ")}. `
-        : "")
-      + `Fetched ${new Date(snapshot.fetchedAt).toLocaleTimeString()}.`,
-    snapshot.failures?.length ? "error" : "ok");
-  }
-  renderSyncView();
-  renderAlarmView();
 }
-
-async function loadFetchView() {
-  const stored = await chrome.storage.local.get(
-    ["fetchState", "lastSnapshot", "syncStatus", "syncIntervalMinutes", "nextSyncAt"],
-  );
-  fetchState = stored.fetchState ?? null;
-  lastSnapshot = stored.lastSnapshot ?? null;
-  syncStatus = stored.syncStatus ?? null;
-  alarmInterval = stored.syncIntervalMinutes ?? 180;
-  nextSyncAt = stored.nextSyncAt ?? null;
-  renderFetchView();
-}
-
-chrome.storage.onChanged.addListener((changes, area) => {
-  if (area !== "local") return;
-  if (changes.fetchState) fetchState = changes.fetchState.newValue ?? null;
-  if (changes.lastSnapshot) lastSnapshot = changes.lastSnapshot.newValue ?? null;
-  if (changes.syncStatus) {
-    syncStatus = changes.syncStatus.newValue ?? null;
-    syncRunning = false;
-  }
-  if (changes.syncIntervalMinutes) alarmInterval = changes.syncIntervalMinutes.newValue ?? 0;
-  if (changes.nextSyncAt) nextSyncAt = changes.nextSyncAt.newValue ?? null;
-  if (
-    changes.fetchState || changes.lastSnapshot || changes.syncStatus
-    || changes.syncIntervalMinutes || changes.nextSyncAt
-  ) renderFetchView();
-});
-
-async function loadSemesters() {
-  const select = document.getElementById("semester");
-  const button = document.getElementById("fetch");
-  try {
-    const html = await fetchText(COURSE_LIST_URL);
-    const doc = new DOMParser().parseFromString(html, "text/html");
-    const options = semestersFromDocument(doc);
-    if (options.length === 0) {
-      setStatus("Please log in to MyCourseVille in this Chrome profile, then reopen the popup.", "error");
-      return;
+function syncText(status) {
+    if (status === undefined)
+        return "";
+    switch (status.kind) {
+        case "running":
+            return "Syncing to Google Calendar…";
+        case "error":
+            return `Sync failed: ${status.error}`;
+        case "done": {
+            let text = `Synced ${time(status.at)}${status.auto ? " (automatic)" : ""}: `
+                + `${String(status.created)} created, ${String(status.updated)} updated, ${String(status.skipped)} unchanged.`;
+            if (status.orphans.length > 0) {
+                const shown = status.orphans.slice(0, 5).join(", ");
+                const more = status.orphans.length - Math.min(5, status.orphans.length);
+                text += ` ${String(status.orphans.length)} event(s) no longer on MCV (not deleted): ${shown}${more > 0 ? ` (+${String(more)} more)` : ""}.`;
+            }
+            if (status.snapshotFailures > 0) {
+                text += ` Snapshot had ${String(status.snapshotFailures)} failed course(s); their assignments were not synced.`;
+            }
+            return text;
+        }
     }
-    for (const option of options) {
-      const el = document.createElement("option");
-      el.value = option.value;
-      el.textContent = option.label;
-      select.appendChild(el);
-    }
-    // Always the latest (MCV-current) semester; the dropdown is display-only.
-    latestSemesterValue = latestSemester(options, currentSemesterFromDocument(doc));
-    select.value = latestSemesterValue;
-    button.disabled = false;
-    sessionReady = true;
-    renderFetchView();
-    setStatus(
-      `Logged in — ${options.length} semester(s) found. `
-      + `Fetching always uses the latest semester (${latestSemesterValue}).`,
-      "ok",
-    );
-  } catch (err) {
-    setStatus(`Could not reach MyCourseVille: ${err.message}`, "error");
-  }
 }
-
-async function fetchCourses() {
-  const semester = latestSemesterValue || document.getElementById("semester").value;
-  const list = document.getElementById("courses");
-  list.replaceChildren();
-  setStatus(`Fetching courses for ${semester}…`);
-  try {
-    const text = await fetchText(COURSES_JSON_URL, {
-      method: "POST",
-      body: new URLSearchParams({ yearsem: semester, role: "all", type: "course" }),
-    });
-    let payload;
+function render() {
+    const fetchState = stored.fetchState;
+    const syncStatus = stored.syncStatus;
+    const snapshot = stored.snapshot;
+    const fetching = fetchState?.kind === "running";
+    fetchBtn.disabled = fetching;
+    syncBtn.disabled = fetching || syncStatus?.kind === "running" || snapshot === undefined;
+    progress.hidden = !fetching;
+    if (fetchState?.kind === "running" && fetchState.total > 0) {
+        progress.max = fetchState.total;
+        progress.value = fetchState.done;
+    }
+    else if (fetching) {
+        progress.removeAttribute("value");
+    }
+    if (snapshot !== undefined && snapshot.fetchedAt !== renderedFetchedAt)
+        renderList(snapshot);
+    fetchStatus.textContent = uiError ?? fetchText(fetchState, snapshot);
+    fetchStatus.dataset["kind"] = fetchState?.kind === "error" || uiError !== null ? "error"
+        : fetchState?.kind === "done" ? "ok" : "info";
+    syncStatusEl.textContent = syncText(syncStatus);
+    syncStatusEl.dataset["kind"] = syncStatus?.kind === "error" ? "error"
+        : syncStatus?.kind === "done" ? "ok" : "info";
+    if (document.activeElement !== alarmSel)
+        alarmSel.value = String(stored.intervalMin ?? 180);
+    const minutes = Number(alarmSel.value);
+    alarmStatus.textContent = minutes === 0
+        ? "Automatic sync is off."
+        : (alarmSel.selectedOptions[0]?.textContent ?? "").trim().toLowerCase()
+            + `${stored.nextRunAt !== undefined ? ` · next ${time(stored.nextRunAt)}` : ""}.`;
+}
+async function send(message) {
     try {
-      payload = JSON.parse(text);
-    } catch {
-      throw new Error("course list response was not JSON (session may have expired)");
+        await chrome.runtime.sendMessage(message);
     }
-    if (!payload || !Array.isArray(payload.data)) {
-      throw new Error("course list response had no 'data' list");
+    catch (err) {
+        uiError = msgOf(err);
+        render();
     }
-    const names = [];
-    for (const item of payload.data) {
-      if (!item || typeof item !== "object") continue;
-      const courseId = String(item.cv_cid ?? "").trim();
-      const title = String(item.title ?? "").trim();
-      if (courseId && title) names.push(title);
-    }
-    for (const name of names) {
-      const li = document.createElement("li");
-      li.textContent = name;
-      list.appendChild(li);
-    }
-    setStatus(`${names.length} course(s) for ${semester}:`, "ok");
-  } catch (err) {
-    setStatus(`Fetch failed: ${err.message}`, "error");
-  }
 }
-
-async function fetchAssignments() {
-  if (fetchState?.status === "running") return;
-  try {
-    // Awaited only for immediate delivery errors (e.g. worker unreachable);
-    // completion reaches the UI through storage, so closing the popup
-    // mid-fetch loses nothing.
-    await chrome.runtime.sendMessage({
-      type: "fetchAssignments",
-      includePast: false,
-    });
-  } catch (err) {
-    showStatus(document.getElementById("assignments-status"), `Fetch failed: ${err.message}`, "error");
-  }
-}
-
-async function syncCalendar() {
-  if (syncRunning || !lastSnapshot) return;
-  syncRunning = true;
-  renderSyncView();
-  try {
-    const response = await chrome.runtime.sendMessage({ type: "syncCalendar", interactive: true });
-    if (response?.syncStatus) syncStatus = response.syncStatus;
-    if (response && !response.ok && response.error) {
-      syncStatus = { status: "error", at: Date.now(), error: response.error };
-    }
-  } catch (err) {
-    syncStatus = { status: "error", at: Date.now(), error: err.message };
-  } finally {
-    syncRunning = false;
-    renderSyncView();
-  }
-}
-
-document.getElementById("fetch").addEventListener("click", fetchCourses);
-document.getElementById("fetch-assignments").addEventListener("click", fetchAssignments);
-document.getElementById("sync").addEventListener("click", syncCalendar);
-document.getElementById("alarm-interval").addEventListener("change", async (event) => {
-  const minutes = Number(event.target.value);
-  alarmInterval = minutes;
-  try {
-    const response = await chrome.runtime.sendMessage({ type: "setAlarmInterval", minutes });
-    nextSyncAt = response?.nextSyncAt ?? null;
-  } catch {
-    nextSyncAt = null;
-  }
-  renderAlarmView();
+fetchBtn.addEventListener("click", () => {
+    uiError = null;
+    void send({ type: "fetchAssignments" });
 });
-loadFetchView();
-loadSemesters();
+syncBtn.addEventListener("click", () => {
+    uiError = null;
+    void send({ type: "syncCalendar", interactive: true });
+});
+alarmSel.addEventListener("change", () => {
+    void send({ type: "setInterval", minutes: Number(alarmSel.value) });
+});
+chrome.storage.onChanged.addListener((_changes, area) => {
+    if (area !== "local")
+        return;
+    void getStored().then((state) => { stored = state; render(); });
+});
+void getStored().then((state) => { stored = state; render(); });
+render();

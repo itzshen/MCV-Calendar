@@ -1,23 +1,9 @@
-import {
-  assignmentPageFromDocument, currentSemesterFromDocument, semestersFromDocument,
-} from "./parse.js";
-
+import { parseDocument } from "./parse.js";
+import { isRecord } from "./model.js";
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-  if (!message) {
+    const html = isRecord(message) && message["type"] === "parse" ? message["html"] : undefined;
+    if (typeof html === "string") {
+        sendResponse(parseDocument(new DOMParser().parseFromString(html, "text/html")));
+    }
     return false;
-  }
-  if (message.type === "parsePage") {
-    const doc = new DOMParser().parseFromString(message.html, "text/html");
-    sendResponse(assignmentPageFromDocument(doc));
-    return false;
-  }
-  if (message.type === "parseSemesters") {
-    const doc = new DOMParser().parseFromString(message.html, "text/html");
-    sendResponse({
-      semesters: semestersFromDocument(doc),
-      current: currentSemesterFromDocument(doc),
-    });
-    return false;
-  }
-  return false;
 });

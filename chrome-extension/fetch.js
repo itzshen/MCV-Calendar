@@ -1,244 +1,147 @@
-// Snapshot fetching pipeline (mirror of fetch.py's load/fetch_rows rules).
-// Dependencies are injectable so the loop logic is testable without a browser.
-
-import {
-  assignmentUrl, COURSE_LIST_URL, COURSES_JSON_URL, fetchText, LOADMORE_URL,
-} from "./mcv.js";
-import { courseNames, latestSemester, loadMore, mergeRows, TABLE_ID } from "./parse.js";
-
+// Snapshot fetching: courses are fetched in batches of CONCURRENCY (each
+// course's load-more batches stay sequential); a failed course retries once
+// before being reported.
+import { msgOf } from "./model.js";
+import { courseNames, latestSemester, loadMore, mergeRows } from "./parse.js";
+const BASE_URL = "https://www.mycourseville.com";
+const COURSE_LIST_URL = `${BASE_URL}/?q=courseville&type=course&role=all`;
+const COURSES_JSON_URL = `${BASE_URL}/?q=courseville/ajax/cvhomepanel_get_filter`;
+const LOADMORE_URL = `${BASE_URL}/?q=courseville/ajax/loadmoreassignmentrows`;
+function assignmentUrl(courseId) {
+    return `${BASE_URL}/?q=courseville/course/${courseId}/assignment`;
+}
+async function fetchText(url, options = {}) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => { controller.abort(); }, 20_000);
+    try {
+        const response = await fetch(url, { credentials: "include", signal: controller.signal, ...options });
+        if (!response.ok)
+            throw new Error(`HTTP ${String(response.status)} from ${url}`);
+        return await response.text();
+    }
+    finally {
+        clearTimeout(timer);
+    }
+}
+function sleep(ms) {
+    return new Promise((resolve) => { setTimeout(resolve, ms); });
+}
 export const MAX_LOAD_MORE_CALLS = 50;
-const DEFAULT_DELAY_MS = 3000;
-const DEFAULT_CONCURRENCY = 3;
-const RETRY_DELAY_MS = 2000;
-
-// Run fn over items with at most `limit` in flight, preserving input order.
-// A rejected fn is captured (not propagated) so siblings keep running.
-async function mapWithConcurrency(items, limit, fn) {
-  const results = new Array(items.length);
-  let nextIndex = 0;
-  async function worker() {
-    while (nextIndex < items.length) {
-      const index = nextIndex;
-      nextIndex += 1;
-      try {
-        results[index] = await fn(items[index], index);
-      } catch (err) {
-        results[index] = {
-          result: null,
-          failure: { courseId: items[index], error: err.message },
-        };
-      }
-    }
-  }
-  const lanes = Math.max(1, Math.min(limit, items.length));
-  await Promise.all(Array.from({ length: lanes }, () => worker()));
-  return results;
+const RETRY_DELAY_MS = 2_000;
+const CONCURRENCY = 4;
+async function get(ctx, url, options) {
+    if (ctx.delayMs > 0)
+        await ctx.sleep(ctx.delayMs);
+    return ctx.requestText(url, options);
 }
-
-function emptyRows() {
-  return { assignments: [], shown: 0, unparsed: 0, skipped: 0 };
-}
-
-function expect(text, what, minLen = 200) {
-  if (text.trim().length < minLen) {
-    throw new Error(
-      `${what}: response is only ${text.trim().length} chars; the session may be expired or the page changed`,
-    );
-  }
-  return text;
-}
-
-function allPast(rows, now) {
-  return rows.assignments.length > 0
-    && Date.parse(rows.assignments[rows.assignments.length - 1].due) < now.getTime();
-}
-
-export function createFetcher(deps = {}) {
-  const requestText = deps.requestText || fetchText;
-  const parsePage = deps.parsePage;
-  const parseSemesters = deps.parseSemesters || null;
-  const onProgress = deps.onProgress || (() => {});
-  const sleep = deps.sleep || ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
-  const delayMs = deps.delayMs ?? DEFAULT_DELAY_MS;
-  const concurrency = deps.concurrency ?? DEFAULT_CONCURRENCY;
-  const now = deps.now || (() => new Date());
-  if (!parsePage) {
-    throw new Error("createFetcher requires a parsePage function");
-  }
-
-  async function request(url, options) {
-    if (delayMs > 0) {
-      await sleep(delayMs);
+function expectLen(text, what, minLen = 200) {
+    if (text.trim().length < minLen) {
+        throw new Error(`${what}: response is only ${String(text.trim().length)} chars; the session may be expired or the page changed`);
     }
-    return requestText(url, options);
-  }
-
-  async function* moreBatches(courseId, offset) {
-    // Browsers silently drop the Referer header on extension fetches; it is
-    // sent anyway to mirror the site's own jQuery request shape.
-    const headers = {
-      "X-Requested-With": "XMLHttpRequest",
-      Referer: assignmentUrl(courseId),
-    };
-    for (let call = 0; call < MAX_LOAD_MORE_CALLS; call += 1) {
-      const text = await request(LOADMORE_URL, {
-        method: "POST",
-        body: new URLSearchParams({ cv_cid: String(courseId), next: String(offset) }),
-        headers,
-      });
-      const batch = loadMore(text);
-      if (!batch.html.trim()) {
-        console.warn(`course ${courseId}: empty load-more batch`);
-        return;
-      }
-      const page = await parsePage(`<table id="${TABLE_ID}">${batch.html}</table>`);
-      yield page.rows;
-      if (batch.next === null) {
-        return;
-      }
-      if (batch.next <= offset) {
-        console.warn(`course ${courseId}: load-more 'next' did not advance`);
-        return;
-      }
-      offset = batch.next;
+    return text;
+}
+function allPast(rows, nowMs) {
+    const last = rows.assignments[rows.assignments.length - 1];
+    return last !== undefined && Date.parse(last.due) < nowMs;
+}
+async function attempt(ctx, fn) {
+    try {
+        return await fn();
     }
-    console.warn(`course ${courseId}: stopped after ${MAX_LOAD_MORE_CALLS} load-more calls`);
-  }
-
-  async function fetchRows(courseId, { includePast, now: at }) {
-    const text = expect(
-      await request(assignmentUrl(courseId)),
-      `assignments ${courseId}`,
-    );
-    const page = await parsePage(text);
-    // A course with nothing published yet legitimately has no table
-    // (samples/assignments_81801.html); that is zero rows, not an error.
-    if (!page.hasTable) {
-      return { rows: emptyRows(), hasTable: false };
+    catch {
+        await ctx.sleep(RETRY_DELAY_MS);
+        return fn();
     }
+}
+async function fetchRows(ctx, courseId, includePast, nowMs) {
+    const text = expectLen(await get(ctx, assignmentUrl(courseId)), `assignments ${courseId}`);
+    const page = (await ctx.parseHtml(text)).page;
+    // A course with nothing published yet legitimately has no table: zero rows.
+    if (!page.hasTable)
+        return { rows: { assignments: [], shown: 0, unparsed: 0, skipped: 0 }, hasTable: false };
     let rows = page.rows;
-    if (!page.hasMore || (!includePast && allPast(rows, at))) {
-      return { rows, hasTable: true };
-    }
-    for await (const batch of moreBatches(courseId, rows.shown)) {
-      rows = mergeRows(rows, batch);
-      if (!includePast && allPast(batch, at)) {
-        break;
-      }
+    let offset = rows.shown;
+    let calls = 0;
+    while (page.hasMore && calls < MAX_LOAD_MORE_CALLS) {
+        if (!includePast && allPast(rows, nowMs))
+            break;
+        const batch = loadMore(await get(ctx, LOADMORE_URL, {
+            method: "POST",
+            body: new URLSearchParams({ cv_cid: courseId, next: String(offset) }),
+            headers: { "X-Requested-With": "XMLHttpRequest", Referer: assignmentUrl(courseId) },
+        }));
+        calls += 1;
+        if (batch.html.trim() === "")
+            break;
+        const fragment = (await ctx.parseHtml(`<table>${batch.html}</table>`)).page.rows;
+        rows = mergeRows(rows, fragment);
+        if (batch.next === null || batch.next <= offset)
+            break;
+        offset = batch.next;
     }
     return { rows, hasTable: true };
-  }
-
-  async function resolveLatestSemester() {
-    if (!parseSemesters) {
-      throw new Error("createFetcher requires a parseSemesters function to resolve the latest semester");
-    }
-    const text = expect(await request(COURSE_LIST_URL), "course list page");
-    const parsed = await parseSemesters(text);
-    const semesters = Array.isArray(parsed) ? parsed : parsed.semesters;
-    const current = Array.isArray(parsed) ? null : parsed.current;
-    const semester = latestSemester(semesters, current);
-    if (!semester) {
-      throw new Error(
-        "no semesters found on the MyCourseVille course list; the session may have expired",
-      );
-    }
-    return semester;
-  }
-
-  async function fetchSnapshot({ semester = null, includePast = false }) {
-    const yearsem = semester || await resolveLatestSemester();
-    const text = expect(
-      await request(COURSES_JSON_URL, {
-        method: "POST",
-        body: new URLSearchParams({ yearsem, role: "all", type: "course" }),
-      }),
-      `course list ${yearsem}`,
-      10,
-    );
-    const courses = courseNames(text);
-    if (Object.keys(courses).length === 0) {
-      throw new Error(`course list for ${yearsem}: empty; check the semester`);
-    }
-    const at = now();
-    const courseIds = Object.keys(courses);
-    await onProgress({
-      phase: "courses",
-      semester: yearsem,
-      completedCourses: 0,
-      totalCourses: courseIds.length,
-      assignmentsFound: 0,
-    });
-    let completedCourses = 0;
-    let assignmentsFound = 0;
-    let tablesSeen = 0;
-    let failedCourses = 0;
-
-    // Courses run through a small lane pool (gentle on the server now that
-    // syncing is automatic). A failed course sleeps, then reruns alone in its
-    // lane; a second failure is reported in the snapshot instead of aborting
-    // the courses that succeeded.
-    async function fetchCourse(courseId) {
-      try {
-        return { result: await fetchRows(courseId, { includePast, now: at }), failure: null };
-      } catch {
-        await sleep(RETRY_DELAY_MS);
-        try {
-          return { result: await fetchRows(courseId, { includePast, now: at }), failure: null };
-        } catch (err) {
-          return {
-            result: null,
-            failure: { courseId, courseName: courses[courseId], error: err.message },
-          };
-        }
-      }
-    }
-
-    const perCourse = await mapWithConcurrency(courseIds, concurrency, async (courseId) => {
-      const outcome = await fetchCourse(courseId);
-      completedCourses += 1;
-      if (outcome.result) {
-        assignmentsFound += outcome.result.rows.assignments.length;
-        if (outcome.result.hasTable) {
-          tablesSeen += 1;
-        }
-      } else {
-        failedCourses += 1;
-      }
-      await onProgress({
-        phase: "assignments",
-        courseId,
-        courseName: courses[courseId],
-        completedCourses,
-        totalCourses: courseIds.length,
-        assignmentsFound,
-        failedCourses,
-      });
-      return outcome;
-    });
-    const rows = perCourse.reduce(
-      (acc, outcome) => (outcome.result ? mergeRows(acc, outcome.result.rows) : acc),
-      emptyRows(),
-    );
-    const failures = perCourse.flatMap((outcome) => (outcome.failure ? [outcome.failure] : []));
-    if (tablesSeen === 0) {
-      throw new Error(
-        "no course returned an assignment table; the session may have expired or the page changed",
-      );
-    }
-    const upcoming = includePast
-      ? rows.assignments
-      : rows.assignments.filter((a) => Date.parse(a.due) >= at.getTime());
-    upcoming.sort((a, b) => Date.parse(a.due) - Date.parse(b.due));
-    return {
-      semester: yearsem,
-      courses,
-      assignments: upcoming,
-      unparsed: rows.unparsed,
-      skipped: rows.skipped,
-      failures,
+}
+export async function fetchSnapshot(deps, includePast) {
+    const ctx = {
+        parseHtml: deps.parseHtml,
+        requestText: deps.requestText ?? fetchText,
+        sleep: deps.sleep ?? sleep,
+        delayMs: deps.delayMs ?? 3_000,
     };
-  }
-
-  return { fetchRows, fetchSnapshot };
+    const nowMs = deps.now?.() ?? Date.now();
+    const listPage = await ctx.parseHtml(expectLen(await get(ctx, COURSE_LIST_URL), "course list page"));
+    const semester = latestSemester(listPage.semesters, listPage.current);
+    if (semester === null) {
+        throw new Error("no semesters found on the MyCourseVille course list; the session may have expired");
+    }
+    const courses = courseNames(expectLen(await get(ctx, COURSES_JSON_URL, {
+        method: "POST",
+        body: new URLSearchParams({ yearsem: semester, role: "all", type: "course" }),
+    }), `course list ${semester}`, 10));
+    const courseIds = Object.keys(courses);
+    if (courseIds.length === 0)
+        throw new Error(`course list for ${semester}: empty; check the semester`);
+    let merged = { assignments: [], shown: 0, unparsed: 0, skipped: 0 };
+    const failures = [];
+    let tablesSeen = 0;
+    let done = 0;
+    deps.onProgress?.(0, courseIds.length);
+    const outcomes = [];
+    for (let i = 0; i < courseIds.length; i += CONCURRENCY) {
+        const batch = courseIds.slice(i, i + CONCURRENCY);
+        const settled = await Promise.all(batch.map(async (courseId) => {
+            try {
+                const result = await attempt(ctx, async () => fetchRows(ctx, courseId, includePast, nowMs));
+                return { result, failure: null };
+            }
+            catch (err) {
+                return { result: null, failure: { courseId, courseName: courses[courseId] ?? courseId, error: msgOf(err) } };
+            }
+            finally {
+                done += 1;
+                deps.onProgress?.(done, courseIds.length);
+            }
+        }));
+        outcomes.push(...settled);
+    }
+    for (const outcome of outcomes) {
+        if (outcome.result) {
+            merged = mergeRows(merged, outcome.result.rows);
+            if (outcome.result.hasTable)
+                tablesSeen += 1;
+        }
+        else {
+            failures.push(outcome.failure);
+        }
+    }
+    if (tablesSeen === 0) {
+        throw new Error("no course returned an assignment table; the session may be expired or the page changed");
+    }
+    const assignments = merged.assignments
+        .filter((a) => includePast || Date.parse(a.due) >= nowMs)
+        .sort((a, b) => Date.parse(a.due) - Date.parse(b.due));
+    return {
+        semester, courses, assignments,
+        unparsed: merged.unparsed, skipped: merged.skipped, failures, fetchedAt: nowMs,
+    };
 }
