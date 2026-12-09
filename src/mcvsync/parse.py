@@ -1,347 +1,190 @@
-"""Parsing HTML/JSON from MyCourseVille into dataclasses (PLAN.md §P4).
+"""Pure HTML/JSON parsers for MyCourseVille (PLAN.md §3d, §3e).
 
-All selectors and regexes are kept at the top of this module.
-
-Public API
-----------
-parse_course_list(json_text: str) -> list[Course]
-parse_assignment_list(html: str) -> list[Assignment]
-parse_loadmore_indicator(html: str) -> tuple[bool, int, int]
-parse_loadmore_response(json_text: str) -> tuple[str, int, bool]
+Every selector and regex lives in this module.  Functions take text and return
+dataclasses, so they are fully testable against ``samples/``.
 """
+
+from __future__ import annotations
 
 import json
 import logging
 import re
+from dataclasses import dataclass
+from typing import Any, Literal, cast
 from urllib.parse import urljoin
 
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Tag
 
-from mcvsync.dates import parse_mcv_datetime
-from mcvsync.models import Assignment, Course
+from mcvsync.dates import parse_due
+from mcvsync.models import Assignment
 
-logger = logging.getLogger(__name__)
-
-# ---------------------------------------------------------------------------
-# Selectors / regexes — all in one place
-# ---------------------------------------------------------------------------
+log = logging.getLogger(__name__)
 
 BASE_URL = "https://www.mycourseville.com/"
-
-# CSS selector for all rows in the assignment table (no tbody — see PLAN.md §3d).
-_ASSIGNMENT_TABLE = "table#cv-assignment-table"
-
-# href fragment that identifies a worksheet link.
-_WORKSHEET_FRAGMENT = "courseville/worksheet/"
-
-# Regex to extract course_id (A) and assignment_id (B) from the worksheet href.
-# href shape: ?q=courseville/worksheet/{A}/{B}
-_WORKSHEET_RE = re.compile(r"courseville/worksheet/(\w+)/(\w+)")
-
-# Load-more element ids (verified from samples/assignments_68085.html).
-_LOADMORE_BUTTON_ID = "courseville-assignment-list-loadmore"
-_LOADMORE_MSG_ID = "courseville-assignment-list-loadmore-msg"
-
-# Parses "Showing 5 items from 83 published items." -> 83
-_LOADMORE_TOTAL_RE = re.compile(r"from\s+(\d+)\s+published\s+items", re.IGNORECASE)
+TABLE_ID = "cv-assignment-table"
+WORKSHEET = "courseville/worksheet/"
+WORKSHEET_RE = re.compile(r"courseville/worksheet/(\w+)/(\w+)")
+LOADMORE_BUTTON_ID = "courseville-assignment-list-loadmore"
 
 
-# ---------------------------------------------------------------------------
-# parse_course_list
-# ---------------------------------------------------------------------------
+class ParseError(ValueError):
+    """An MCV response did not have the expected shape."""
 
-def parse_course_list(json_text: str) -> list[Course]:
-    """Parse the course list JSON from the semester AJAX endpoint.
 
-    Expected shape (verified from samples/courses_2026-1.json):
-      {"data": [{"cv_cid": "86310", "course_no": "2303150",
-                 "title": "...", "year": "2026", "semester": "1", ...}, ...]}
+@dataclass(frozen=True, slots=True)
+class Rows:
+    """Data rows of an assignment table (a whole page or one loaded batch)."""
 
-    Args:
-        json_text: Raw JSON text from the course-list endpoint.
+    assignments: list[Assignment]
+    shown: int = 0  # data rows seen, including quizzes and skipped rows
+    unparsed: int = 0  # worksheet rows whose due text was unreadable
+    skipped: int = 0  # data rows with no worksheet link
 
-    Returns:
-        List of Course objects, empty list on empty or blank input.
-
-    Raises:
-        ValueError: If json_text is non-empty but not valid JSON, or if the
-                    top-level "data" key is missing.
-    """
-    if not json_text or not json_text.strip():
-        return []
-
-    try:
-        payload = json.loads(json_text)
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"parse_course_list: invalid JSON: {exc}") from exc
-
-    if "data" not in payload:
-        raise ValueError(
-            f"parse_course_list: expected top-level 'data' key, "
-            f"got keys: {list(payload.keys())}"
+    def merge(self, other: Rows) -> Rows:
+        """Concatenate two row sets, summing their counters."""
+        return Rows(
+            self.assignments + other.assignments,
+            shown=self.shown + other.shown,
+            unparsed=self.unparsed + other.unparsed,
+            skipped=self.skipped + other.skipped,
         )
 
-    courses: list[Course] = []
-    for item in payload["data"]:
+
+@dataclass(frozen=True, slots=True)
+class Page:
+    """An assignments page plus its load-more indicator."""
+
+    rows: Rows
+    has_more: bool
+
+
+@dataclass(frozen=True, slots=True)
+class Batch:
+    """One load-more response. ``next`` is ``None`` when nothing remains."""
+
+    html: str
+    next: int | None
+
+
+def course_names(json_text: str) -> dict[str, str]:
+    """Parse the semester AJAX response into ``cv_cid -> course title``."""
+    payload = _json_object(json_text, "course list")
+    items = payload.get("data")
+    if not isinstance(items, list):
+        raise ParseError(f"course list: expected 'data' list, got {type(items).__name__}")
+    names: dict[str, str] = {}
+    for item in items:
+        if not isinstance(item, dict):
+            continue
         course_id = str(item.get("cv_cid", "")).strip()
         if not course_id:
-            logger.warning("parse_course_list: skipping item with no cv_cid: %s", item)
+            log.warning("course list: item has no cv_cid: %r", item)
             continue
-
-        year = item.get("year", "")
-        semester = item.get("semester", "")
-        sem_str = f"{year}/{semester}" if year and semester else None
-
-        courses.append(Course(
-            course_id=course_id,
-            name=str(item.get("title", "")).strip(),
-            semester=sem_str,
-            url=f"{BASE_URL}?q=courseville/course/{course_id}",
-        ))
-
-    return courses
+        names[course_id] = str(item.get("title", "")).strip()
+    return names
 
 
-# ---------------------------------------------------------------------------
-# parse_assignment_list
-# ---------------------------------------------------------------------------
+def assignment_rows(html: str) -> Rows:
+    """Parse assignment rows from a page or a load-more fragment."""
+    return assignment_page(html).rows
 
-def parse_assignment_list(html: str) -> list[Assignment]:
-    """Parse the assignments page HTML into a list of Assignment objects.
 
-    Selector: table#cv-assignment-table tr  (no tbody, see PLAN.md §3d).
-    Rows without a worksheet link are silently skipped (they are header rows
-    or rows of a different type). Rows whose due sr-only text exists but
-    fails to parse are counted and a warning is logged; the CLI should print
-    a summary of unparsed rows.
-
-    Args:
-        html: Raw HTML of the assignments page.
-
-    Returns:
-        List of Assignment objects (all rows with a parseable due date).
-        Empty list if the table is absent or contains no valid rows.
-    """
-    if not html or not html.strip():
-        return []
-
+def assignment_page(html: str) -> Page:
+    """Parse an assignments page and derive its load-more state."""
     soup = BeautifulSoup(html, "html.parser")
-    table = soup.select_one(_ASSIGNMENT_TABLE)
+    table = soup.select_one(f"table#{TABLE_ID}")
     if table is None:
-        logger.debug("parse_assignment_list: table#cv-assignment-table not found")
-        return []
-
-    assignments: list[Assignment] = []
-    unparsed_count = 0
-
-    for tr in table.find_all("tr"):
-        # Skip rows with no worksheet link (header rows, etc.)
-        ws_anchor = None
-        for a in tr.find_all("a", href=True):
-            if _WORKSHEET_FRAGMENT in a["href"]:
-                ws_anchor = a
-                break
-        if ws_anchor is None:
-            continue
-
-        # Extract course_id and assignment_id from href
-        href = ws_anchor["href"]
-        ws_match = _WORKSHEET_RE.search(href)
-        if not ws_match:
-            logger.warning(
-                "parse_assignment_list: worksheet href has unexpected shape: %r", href
-            )
-            continue
-        course_id, assignment_id = ws_match.group(1), ws_match.group(2)
-
-        # Resolve relative href to absolute URL
-        url = urljoin(BASE_URL, href)
-
-        # Title from the anchor text
-        title = ws_anchor.get_text(strip=True)
-
-        # Due date from td.cv-due-col > div.sr-only
-        due_td = tr.find("td", class_="cv-due-col")
-        if due_td is None:
-            # No due cell at all — skip silently
-            continue
-        due_sr = due_td.find("div", class_="sr-only")
-        due_text = due_sr.get_text(strip=True) if due_sr else ""
-
-        if not due_text:
-            # No due text — skip silently per spec
-            continue
-
-        due_dt = parse_mcv_datetime(due_text)
-        if due_dt is None:
-            unparsed_count += 1
-            # Warning already emitted by parse_mcv_datetime
-            continue
-
-        assignments.append(Assignment(
-            course_id=course_id,
-            assignment_id=assignment_id,
-            title=title,
-            url=url,
-            due=due_dt,
-        ))
-
-    if unparsed_count:
-        logger.warning(
-            "parse_assignment_list: %d row(s) had due text that could not be parsed.",
-            unparsed_count,
-        )
-
-    return assignments
+        return Page(Rows([]), has_more=False)
+    return Page(_rows(table), has_more=soup.find(id=LOADMORE_BUTTON_ID) is not None)
 
 
-# ---------------------------------------------------------------------------
-# parse_loadmore_indicator
-# ---------------------------------------------------------------------------
+def load_more(json_text: str) -> Batch:
+    """Parse a load-more AJAX response.
 
-def parse_loadmore_indicator(html: str) -> tuple[bool, int, int]:
-    """Detect whether the page has more items to load, and return counts.
-
-    Checks for the presence of the load-more button
-    (id="courseville-assignment-list-loadmore") and reads the total published
-    count from the loadmore-msg span. Verified against
-    samples/assignments_68085.html (5 rows shown, 83 total) and
-    samples/assignments_86310.html (5 rows shown, 6 total).
-
-    Args:
-        html: Raw HTML of the assignments page.
-
-    Returns:
-        (has_more, rows_on_page, total_published) where:
-          has_more        — True if the load-more button is present
-          rows_on_page    — number of data rows already in the HTML
-          total_published — total count from the "Showing N from M" message,
-                            or 0 if the message is absent/unparseable
+    Raises ``ParseError`` when the server reports a failure or the shape
+    changes, rather than returning an empty batch silently.
     """
-    if not html or not html.strip():
-        return False, 0, 0
-
-    soup = BeautifulSoup(html, "html.parser")
-
-    table = soup.select_one(_ASSIGNMENT_TABLE)
-    if table is None:
-        return False, 0, 0
-
-    data_rows = [
-        tr for tr in table.find_all("tr")
-        if tr.find("a", href=lambda h: h and _WORKSHEET_FRAGMENT in h)
-    ]
-    rows_on_page = len(data_rows)
-
-    has_more = soup.find(id=_LOADMORE_BUTTON_ID) is not None
-
-    total_published = 0
-    msg_tag = soup.find(id=_LOADMORE_MSG_ID)
-    if msg_tag:
-        m = _LOADMORE_TOTAL_RE.search(msg_tag.get_text())
-        if m:
-            total_published = int(m.group(1))
-
-    return has_more, rows_on_page, total_published
-
-
-# ---------------------------------------------------------------------------
-# parse_loadmore_response
-# ---------------------------------------------------------------------------
-
-class LoadMoreError(Exception):
-    """Raised when a load-more response is invalid or signals failure."""
-
-
-def parse_loadmore_response(json_text: str) -> tuple[str, int, bool]:
-    """Parse a single load-more AJAX response (PLAN.md §3e).
-
-    Expected JSON shape:
-      {"status": 1,
-       "data": {"html": "<tr>...</tr>"},
-       "all": false,
-       "next": 10,
-       "loadmoremsg": "Showing 10 items from 83 published items."}
-
-    Args:
-        json_text: Raw JSON text from the loadmore endpoint.
-
-    Returns:
-        (rows_html, next_offset, all_loaded) where:
-          rows_html   — the HTML fragment containing the new <tr> rows
-          next_offset — the value to pass as "next" in the following request
-                        (0 when all_loaded is True)
-          all_loaded  — True when no more items remain
-
-    Raises:
-        LoadMoreError: If json_text is not valid JSON, status != 1, or the
-                       expected keys are missing.
-    """
-    try:
-        payload = json.loads(json_text)
-    except json.JSONDecodeError as exc:
-        raise LoadMoreError(
-            f"load-more response is not valid JSON: {exc}. "
-            f"Got: {json_text[:200]!r}"
-        ) from exc
-
+    payload = _json_object(json_text, "load-more")
     if payload.get("status") != 1:
-        raise LoadMoreError(
-            f"load-more response has status={payload.get('status')!r} (expected 1). "
-            f"Full response: {json_text[:300]!r}"
-        )
-
+        raise ParseError(f"load-more failed with status={payload.get('status')!r}")
     data = payload.get("data")
-    if not isinstance(data, dict) or "html" not in data:
-        raise LoadMoreError(
-            f"load-more response missing data.html. "
-            f"Keys present: {list(payload.keys())!r}"
-        )
-
-    rows_html: str = data["html"]
-    all_loaded: bool = bool(payload.get("all", False))
-    # next is only meaningful when more items remain
-    next_offset: int = int(payload["next"]) if not all_loaded and "next" in payload else 0
-
-    return rows_html, next_offset, all_loaded
+    rows = data.get("html") if isinstance(data, dict) else None
+    if not isinstance(rows, str):
+        raise ParseError("load-more response has no data.html")
+    nxt = payload.get("next")
+    if payload.get("all") is True:
+        return Batch(rows, None)
+    if not isinstance(nxt, int):
+        raise ParseError("load-more response has no numeric 'next'")
+    return Batch(rows, nxt)
 
 
-def unparsed_row_count(html: str) -> int:
-    """Return the number of rows with due text that failed to parse.
-
-    Convenience helper for the CLI summary line.
-
-    Args:
-        html: Raw HTML of the assignments page.
-
-    Returns:
-        Count of skipped rows with unparseable due text.
-    """
-    # Re-run the parse and count warnings — simpler than threading state out.
-    # For the CLI we call parse_assignment_list and compare lengths separately.
-    # This function exists so the CLI can call it without re-implementing logic.
-    if not html or not html.strip():
-        return 0
-
-    soup = BeautifulSoup(html, "html.parser")
-    table = soup.select_one(_ASSIGNMENT_TABLE)
-    if table is None:
-        return 0
-
-    count = 0
+def _rows(table: Tag) -> Rows:
+    assignments: list[Assignment] = []
+    shown = unparsed = skipped = 0
     for tr in table.find_all("tr"):
-        ws_anchor = None
-        for a in tr.find_all("a", href=True):
-            if _WORKSHEET_FRAGMENT in a["href"]:
-                ws_anchor = a
-                break
-        if ws_anchor is None:
-            continue
-        due_td = tr.find("td", class_="cv-due-col")
-        if due_td is None:
-            continue
-        due_sr = due_td.find("div", class_="sr-only")
-        due_text = due_sr.get_text(strip=True) if due_sr else ""
-        if due_text and parse_mcv_datetime(due_text) is None:
-            count += 1
-    return count
+        if tr.find("td") is None:
+            continue  # header row
+        shown += 1
+        parsed = _row(tr)
+        if isinstance(parsed, Assignment):
+            assignments.append(parsed)
+        elif parsed == "skipped":
+            skipped += 1
+        else:
+            unparsed += 1
+    return Rows(assignments, shown=shown, unparsed=unparsed, skipped=skipped)
+
+
+def _row(tr: Tag) -> Assignment | Literal["skipped", "unparsed"]:
+    """Return the assignment for a row, or why the row was dropped."""
+    anchor = _worksheet_anchor(tr)
+    if anchor is None:
+        return "skipped"
+    href = anchor.get("href")
+    if not isinstance(href, str):
+        return "skipped"
+    match = WORKSHEET_RE.search(href)
+    if match is None:
+        return "skipped"
+
+    due_text = _sr_text(tr.find("td", class_="cv-due-col"))
+    if not due_text:
+        return "skipped"  # no deadline at all: not a deadline row
+    due = parse_due(due_text)
+    if due is None:
+        log.warning("unreadable due date %r in %r", due_text, anchor.get_text(strip=True))
+        return "unparsed"
+
+    return Assignment(
+        course_id=match.group(1),
+        assignment_id=match.group(2),
+        title=anchor.get_text(strip=True),
+        url=urljoin(BASE_URL, href),
+        due=due,
+    )
+
+
+def _worksheet_anchor(tr: Tag) -> Tag | None:
+    for anchor in tr.find_all("a"):
+        href = anchor.get("href")
+        if isinstance(href, str) and WORKSHEET in href:
+            return anchor
+    return None
+
+
+def _sr_text(cell: Tag | None) -> str:
+    if cell is None:
+        return ""
+    sr_only = cell.find("div", class_="sr-only")
+    return sr_only.get_text(strip=True) if isinstance(sr_only, Tag) else ""
+
+
+def _json_object(json_text: str, what: str) -> dict[str, Any]:
+    try:
+        payload: object = json.loads(json_text)
+    except json.JSONDecodeError as exc:
+        raise ParseError(f"{what}: invalid JSON: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise ParseError(f"{what}: expected a JSON object, got {type(payload).__name__}")
+    return cast("dict[str, Any]", payload)

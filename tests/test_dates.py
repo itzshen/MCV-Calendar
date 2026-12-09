@@ -1,70 +1,35 @@
-"""Tests for dates.py — all against real sample data in samples/."""
+"""Offline tests for dates.py."""
 
 from datetime import datetime, timedelta
-from zoneinfo import ZoneInfo
 
 import pytest
 
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
-
-from mcvsync.dates import parse_mcv_datetime
-
-BANGKOK = ZoneInfo("Asia/Bangkok")
+from mcvsync.dates import BANGKOK, parse_due
 
 
-class TestParseMcvDatetime:
-    def test_verified_format(self) -> None:
-        """Verified format from samples/assignments_86310.html: Due on 10 November 2026 at 23:59."""
-        result = parse_mcv_datetime("Due on 10 November 2026 at 23:59")
-        assert result is not None
-        assert result.year == 2026
-        assert result.month == 11
-        assert result.day == 10
-        assert result.hour == 23
-        assert result.minute == 59
-        assert result.tzinfo.utcoffset(result) == timedelta(hours=7)
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Due on 10 November 2026 at 23:59", datetime(2026, 11, 10, 23, 59, tzinfo=BANGKOK)),
+        ("Due on 06 October 2026 at 23:59", datetime(2026, 10, 6, 23, 59, tzinfo=BANGKOK)),
+        ("Due on 9 September 2026 at 09:05", datetime(2026, 9, 9, 9, 5, tzinfo=BANGKOK)),
+        # Buddhist Era year: 2569 - 543 = 2026.
+        ("Due on 06 October 2569 at 23:59", datetime(2026, 10, 6, 23, 59, tzinfo=BANGKOK)),
+    ],
+)
+def test_parses_verified_format(text: str, expected: datetime) -> None:
+    assert parse_due(text) == expected
 
-    def test_october_2026_different_day(self) -> None:
-        """Also from samples/assignments_86310.html: Due on 06 October 2026 at 23:59."""
-        result = parse_mcv_datetime("Due on 06 October 2026 at 23:59")
-        assert result is not None
-        assert result == datetime(2026, 10, 6, 23, 59, tzinfo=BANGKOK)
 
-    def test_single_digit_day(self) -> None:
-        """Single-digit day: Due on 9 September 2026 at 23:59."""
-        result = parse_mcv_datetime("Due on 9 September 2026 at 23:59")
-        assert result is not None
-        assert result == datetime(2026, 9, 9, 23, 59, tzinfo=BANGKOK)
+def test_result_is_timezone_aware() -> None:
+    due = parse_due("Due on 06 October 2026 at 23:59")
+    assert due is not None
+    assert due.utcoffset() == timedelta(hours=7)
 
-    def test_buddhist_era_year(self) -> None:
-        """BE year > 2400 → subtract 543 → CE year."""
-        # "Due on 06 พฤศิกาคม 2569 at 23:59" would be BE 2569 = CE 2026
-        # but we have no Thai month sample, so test the BE path via a
-        # hypothetical but structurally correct English string.
-        result = parse_mcv_datetime("Due on 06 October 2569 at 23:59")
-        assert result is not None
-        assert result.year == 2026  # 2569 - 543
 
-    def test_unrecognised_returns_none(self) -> None:
-        """Unknown format returns None, not an exception."""
-        result = parse_mcv_datetime("something completely unrecognisable")
-        assert result is None
-
-    def test_empty_string_returns_none(self) -> None:
-        result = parse_mcv_datetime("")
-        assert result is None
-
-    def test_none_input_returns_none(self) -> None:
-        result = parse_mcv_datetime(None)  # type: ignore[arg-type]
-        assert result is None
-
-    def test_partial_match_returns_none(self) -> None:
-        """A string that contains some words but is not the right format."""
-        result = parse_mcv_datetime("Due on 06 October 2026")  # missing time
-        assert result is None
-
-    def test_wrong_month_name_returns_none(self) -> None:
-        result = parse_mcv_datetime("Due on 06 Octobor 2026 at 23:59")
-        assert result is None
+@pytest.mark.parametrize(
+    "text",
+    ["", "   ", "something else", "Due on 06 October 2026", "Due on 06 Octobor 2026 at 23:59"],
+)
+def test_unparseable_returns_none(text: str) -> None:
+    assert parse_due(text) is None

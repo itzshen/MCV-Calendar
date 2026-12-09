@@ -206,7 +206,7 @@ The assignments page only contains the **first 5 rows**. Under the table it show
 2. **Do one task at a time.** Finish its acceptance criteria, then stop and report. Do not start the next task.
 3. **Do not guess HTML structure.** Selectors must be written against real saved files in `samples/`. If a sample file is missing, stop and ask the user to provide it.
 4. **Be polite to the server:** add a configurable delay between requests (default 3 seconds, adjustable with `--delay`), fetch only the current semester's courses, never loop-hammer, and cache fetched HTML to disk during development.
-5. **Keep it simple:** standard library plus `requests`, `beautifulsoup4`, `python-dateutil`, and the Google client libraries. No frameworks.
+5. **Keep it simple:** standard library plus `requests`, `beautifulsoup4`, and `tzdata` (the Google/Notion client libraries arrive with P6/P7). No frameworks.
 6. **Small files, typed functions, docstrings.** Parsing code must be pure functions (HTML string in, dataclasses out) so they are testable offline.
 7. If something in this plan turns out to be wrong, **say so and propose a fix** rather than silently working around it.
 8. Never scrape or send other students' data. Anonymize samples before sharing them anywhere.
@@ -248,20 +248,21 @@ mcv-sync/
   src/mcvsync/
     __init__.py
     auth.py                # session-cookie auth -> requests.Session
-    fetch.py               # get course list / assignment pages, with disk cache
-    parse.py               # pure HTML -> dataclasses
-    dates.py               # Thai/BE date parsing -> aware datetimes
-    models.py              # dataclasses above
-    state.py               # dedup mapping store (state.json)
-    outputs/
-      ics.py               # .ics export
-      gcal.py              # Google Calendar sync
-      notion.py            # optional Notion sync
+    dates.py               # MCV due string -> aware datetime
+    fetch.py               # HTTP, load(Samples | Live) -> Snapshot, save samples
+    ics.py                 # .ics export
+    models.py              # Assignment, Snapshot, Samples | Live union
+    parse.py               # pure HTML/JSON -> dataclasses
     cli.py                 # argparse entry point
   tests/
-    test_parse.py
+    test_auth.py
     test_dates.py
+    test_fetch.py
+    test_ics.py
+    test_parse.py
 ```
+
+P6 and P7 add `gcal.py` / `notion.py` and their state store when implemented.
 
 ---
 
@@ -272,7 +273,7 @@ Each task has a goal, steps, and acceptance criteria. Complete in order.
 ### Phase 1: Python prototype
 
 #### P0. Project skeleton
-- Create the layout above, `pyproject.toml` (deps: `requests`, `beautifulsoup4`, `python-dateutil`), and `.gitignore` per Rule 1.
+- Create the layout above, `pyproject.toml` (deps: `requests`, `beautifulsoup4`, `tzdata`), and `.gitignore` per Rule 1.
 - **Done when:** `pip install -e .` works and `python -m mcvsync.cli --help` prints usage.
 
 #### P1. Session-cookie authentication (`auth.py`)
@@ -303,7 +304,7 @@ Password login is gone (`/api/chulalogin` returns 404). Implement Section 3.0. *
 - **Done when:** `pytest tests/test_dates.py` passes.
 
 #### P4. Parsers (`parse.py`)
-- `parse_course_list(json_text) -> list[Course]` (JSON from the endpoint in 3c)
+- `course_names(json_text) -> dict[str, str]` (`cv_cid -> title`, from the JSON in 3c)
 - `parse_assignment_list(html) -> list[Assignment]`: select `table#cv-assignment-table tr` (no `tbody`, see 3d); skip rows with no worksheet link or no due text; count and warn on rows whose due text exists but fails to parse; take the title and href from the `<a>` whose href contains `courseville/worksheet/`; take the due text from `td.cv-due-col .sr-only`; take ids from `worksheet/{A}/{B}`; resolve the href with `urljoin`. Details in 3d.
 - `parse_assignment_detail(html, ...) -> Assignment` (only if the list lacks the due date or description)
 - Pure functions, tested against `samples/` files. If a field is not found, return `None` and never raise on missing optional fields.
@@ -316,19 +317,19 @@ Implement Section 3e in two steps. **Stop after step 1 and report.**
 
 **Step 2 (after the owner confirms the sample exists):**
 - Inspect that saved file to find how the page signals that more items exist (the `Showing N items from M published items` text and/or the `Load more items` button). Do not guess the markup. Report what you found.
-- `parse_loadmore_response(json_text) -> (rows_html, next, all_loaded)`: pure function, raises a specific error on `status != 1` or invalid JSON.
-- `fetch_all_assignments(session, cv_cid, include_past, delay) -> list[Assignment]`: parse the page rows, then load more per the rules in 3e (stop early when the batch is past due unless `include_past`; hard cap; delay on every call).
+- `load_more(json_text) -> Batch(html, next)`: pure function, raises a specific error on `status != 1` or invalid JSON; `next is None` means no batches remain.
+- `fetch_rows(client, cv_cid, include_past, now) -> Rows`: parse the page rows, then load more per the rules in 3e (stop early when the batch is past due unless `include_past`; hard cap; delay on every call).
 - Reuse the existing row parser on the fragment (wrapped in `<table>`). Report rows that have no `courseville/worksheet/` link instead of dropping them silently.
 - `list` uses it for every course. If the number of rows parsed does not match the "published items" count when everything was loaded, print a warning.
 - Offline tests only: build a fixture for the load-more response from the example in 3e (use made-up titles), plus tests for stop-early, the call cap and error handling. Never run live commands.
 - **Done when:** tests pass, and the owner's live run `mcv-sync list --semester 2026/1 --include-past` shows every assignment that the browser shows for a course with 6 items (and one with many), while the default run loads only the batches needed.
 
-#### P5. ICS export (`outputs/ics.py`)
+#### P5. ICS export (`ics.py`)
 - Generate a valid `.ics` with one `VEVENT` per assignment. Use a stable `UID` derived from the dedup key so re-imports update rather than duplicate.
 - Event title: `[COURSE_NAME] Assignment title`. Put the MCV URL in the description. Default duration: a 30-minute event ending at the due time, or an all-day event if there is no time. Add a `VALARM` 1 day before.
 - **Done when:** `python -m mcvsync.cli export --out deadlines.ics` produces a file that imports into Google Calendar correctly with the right times (verify manually).
 
-#### P6. Google Calendar sync (`outputs/gcal.py`, `state.py`)
+#### P6. Google Calendar sync (`gcal.py`, `state.py`)
 - Use the Google Calendar API with OAuth (installed-app flow). Scope: `https://www.googleapis.com/auth/calendar.events`. Store the token in `token.json` (gitignored).
 - Maintain `state.json`: `dedup_key -> {event_id, due_iso, title}`.
 - Logic per assignment:
@@ -340,7 +341,7 @@ Implement Section 3e in two steps. **Stop after step 1 and report.**
 - Use a dedicated calendar (e.g. "MCV Deadlines") rather than the primary calendar.
 - **Done when:** running sync twice creates events the first time and does nothing the second time. Changing a due date in `state.json` simulates an update and triggers an update.
 
-#### P7. Notion sync (optional, `outputs/notion.py`)
+#### P7. Notion sync (optional, `notion.py`)
 - Notion internal integration. Token via env var `NOTION_TOKEN`, database id via `NOTION_DB_ID`.
 - Properties: Title, Course (select), Due (date), URL, Key (rich text, used for dedup via a query filter).
 - Same create/update/skip logic as P6.

@@ -28,7 +28,7 @@ The full plan, with endpoints, HTML structure, data model and task list, is in *
 
 ## Conventions
 
-- Python 3.11+, standard library plus `requests`, `beautifulsoup4`, `python-dateutil` and the Google client libraries. No heavy frameworks.
+- Python 3.11+, standard library plus `requests`, `beautifulsoup4` and `tzdata` (P6/P7 add their client libraries when implemented). No heavy frameworks.
 - Parsers are **pure functions** (HTML or JSON text in, dataclasses out) so they can be tested offline against `samples/`.
 - Always use timezone-aware datetimes in `Asia/Bangkok`. Never use naive `datetime.now()`. The `tzdata` package is a dependency because Windows has no system timezone database.
 - Open every file with `encoding="utf-8"` for both reading and writing (including saved HTML and JSON). Page content contains Thai text, and the Windows default encoding will corrupt it.
@@ -38,8 +38,16 @@ The full plan, with endpoints, HTML structure, data model and task list, is in *
 ## Commands
 
 - Install: `pip install -e .`
-- Tests: `pytest`
+- Tests: `python -m pytest`
+- Lint and types: `python -m ruff check src tests && python -m ruff format --check src tests && python -m mypy`
+- Verify (all of the above; required before a task is done): `python -m ruff check src tests && python -m ruff format --check src tests && python -m mypy && python -m pytest`
 - CLI help: `python -m mcvsync.cli --help`
+
+The linter is the enforcement layer for the house rules above: `DTZ` bans naive
+datetimes, `T20` bans stray `print`, `BLE` bans blind `except Exception`, `S`
+checks for leaked secrets, `FIX`/`ERA` ban TODO stubs and commented-out code,
+and `C90` caps branch complexity. Do not weaken `pyproject.toml` to make code
+pass; simplify the code instead.
 
 ## Git
 

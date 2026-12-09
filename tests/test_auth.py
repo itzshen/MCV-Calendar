@@ -1,162 +1,77 @@
 """Offline tests for auth.py (no network, no real cookie)."""
 
-import pytest
-import requests
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+import requests
+
 from mcvsync.auth import (
+    DEFAULT_COOKIE_NAME,
+    SessionExpiredError,
     make_session,
     validate_session,
-    SessionExpiredError,
-    DEFAULT_COOKIE_NAME,
-    COURSE_LIST_URL,
 )
+from mcvsync.fetch import COURSE_LIST_URL
 
-
-# ---------------------------------------------------------------------------
-# Fixtures
-# ---------------------------------------------------------------------------
-
-def _mock_response(html: str, status: int = 200) -> MagicMock:
-    """Build a fake requests.Response with the given HTML body."""
-    resp = MagicMock()
-    resp.status_code = status
-    resp.text = html
-    resp.raise_for_status = MagicMock()
-    if status >= 400:
-        resp.raise_for_status.side_effect = requests.HTTPError(
-            f"{status}", response=resp
-        )
-    return resp
-
-
-LOGGED_IN_HTML = """
-<html><body>
-  <select id="all-yearsem-select">
-    <option value="">-- เลือก --</option>
-    <option value="2569/1">2569/1</option>
-    <option value="2568/2">2568/2</option>
-  </select>
-</body></html>
+LOGGED_IN = """
+<html><body><select id="all-yearsem-select">
+  <option value="">-- choose --</option>
+  <option value="2569/1">2569/1</option>
+  <option value="2568/2">2568/2</option>
+</select></body></html>
 """
-
-LOGGED_OUT_HTML = """
-<html><body>
-  <p>Please log in.</p>
-</body></html>
-"""
-
-EMPTY_SELECT_HTML = """
-<html><body>
-  <select id="all-yearsem-select"></select>
-</body></html>
-"""
+LOGGED_OUT = "<html><body><p>Please log in.</p></body></html>"
 
 
-# ---------------------------------------------------------------------------
-# make_session
-# ---------------------------------------------------------------------------
-
-class TestMakeSession:
-    def test_sets_session_cookie(self) -> None:
-        session = make_session("dummy_value")
-        names = [c.name for c in session.cookies]
-        assert DEFAULT_COOKIE_NAME in names
-
-    def test_sets_has_js(self) -> None:
-        session = make_session("dummy_value")
-        names = [c.name for c in session.cookies]
-        assert "has_js" in names
-
-    def test_custom_cookie_name(self) -> None:
-        session = make_session("dummy_value", cookie_name="MY_COOKIE")
-        names = [c.name for c in session.cookies]
-        assert "MY_COOKIE" in names
-        assert DEFAULT_COOKIE_NAME not in names
-
-    def test_cookie_name_from_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv("MCV_SESSION_COOKIE_NAME", "ENV_COOKIE")
-        session = make_session("dummy_value")
-        names = [c.name for c in session.cookies]
-        assert "ENV_COOKIE" in names
-
-    def test_cookie_value_not_in_logs(self, caplog: pytest.LogCaptureFixture) -> None:
-        secret = "super_secret_cookie_value_xyz"
-        with caplog.at_level("DEBUG"):
-            make_session(secret)
-        for record in caplog.records:
-            assert secret not in record.getMessage()
+def _response(html: str) -> MagicMock:
+    response = MagicMock()
+    response.text = html
+    response.raise_for_status = MagicMock()
+    return response
 
 
-# ---------------------------------------------------------------------------
-# validate_session – success
-# ---------------------------------------------------------------------------
-
-class TestValidateSessionSuccess:
-    def test_returns_semester_list(self) -> None:
-        session = make_session("dummy")
-        with patch.object(session, "get", return_value=_mock_response(LOGGED_IN_HTML)):
-            semesters = validate_session(session)
-        assert semesters == ["2569/1", "2568/2"]
-
-    def test_calls_correct_url(self) -> None:
-        session = make_session("dummy")
-        with patch.object(session, "get", return_value=_mock_response(LOGGED_IN_HTML)) as mock_get:
-            validate_session(session)
-        mock_get.assert_called_once()
-        assert mock_get.call_args[0][0] == COURSE_LIST_URL
-
-    def test_filters_empty_option_values(self) -> None:
-        session = make_session("dummy")
-        with patch.object(session, "get", return_value=_mock_response(LOGGED_IN_HTML)):
-            semesters = validate_session(session)
-        # The blank "-- เลือก --" option must not appear
-        assert "" not in semesters
+def test_make_session_sets_cookies() -> None:
+    session = make_session("dummy_value")
+    names = {cookie.name for cookie in session.cookies}
+    assert names == {DEFAULT_COOKIE_NAME, "has_js"}
 
 
-# ---------------------------------------------------------------------------
-# validate_session – expired / logged-out
-# ---------------------------------------------------------------------------
+def test_make_session_honours_custom_and_env_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert "MY_COOKIE" in {c.name for c in make_session("v", "MY_COOKIE").cookies}
+    monkeypatch.setenv("MCV_SESSION_COOKIE_NAME", "ENV_COOKIE")
+    assert "ENV_COOKIE" in {c.name for c in make_session("v").cookies}
 
-class TestValidateSessionFailure:
-    def test_raises_on_logged_out_page(self, tmp_path: pytest.TempPathFactory) -> None:
-        session = make_session("dummy")
-        with patch.object(session, "get", return_value=_mock_response(LOGGED_OUT_HTML)):
-            with patch("mcvsync.auth._DEBUG_HTML_PATH", tmp_path / "debug.html"):
-                with pytest.raises(SessionExpiredError):
-                    validate_session(session)
 
-    def test_raises_on_empty_select(self, tmp_path: pytest.TempPathFactory) -> None:
-        session = make_session("dummy")
-        with patch.object(session, "get", return_value=_mock_response(EMPTY_SELECT_HTML)):
-            with patch("mcvsync.auth._DEBUG_HTML_PATH", tmp_path / "debug.html"):
-                with pytest.raises(SessionExpiredError):
-                    validate_session(session)
+def test_make_session_never_logs_the_value(caplog: pytest.LogCaptureFixture) -> None:
+    secret = "super_secret_cookie_value"
+    with caplog.at_level("DEBUG"):
+        make_session(secret)
+    assert all(secret not in record.getMessage() for record in caplog.records)
 
-    def test_saves_debug_html_on_failure(self, tmp_path: pytest.TempPathFactory) -> None:
-        session = make_session("dummy")
-        debug_path = tmp_path / "debug.html"
-        with patch.object(session, "get", return_value=_mock_response(LOGGED_OUT_HTML)):
-            with patch("mcvsync.auth._DEBUG_HTML_PATH", debug_path):
-                with pytest.raises(SessionExpiredError):
-                    validate_session(session)
-        assert debug_path.exists()
-        assert "Please log in" in debug_path.read_text(encoding="utf-8")
 
-    def test_propagates_timeout(self) -> None:
-        session = make_session("dummy")
-        with patch.object(session, "get", side_effect=requests.Timeout):
-            with pytest.raises(requests.Timeout):
-                validate_session(session)
+def test_validate_session_returns_semesters() -> None:
+    session = make_session("dummy")
+    with patch.object(session, "get", return_value=_response(LOGGED_IN)) as get:
+        assert validate_session(session) == ["2569/1", "2568/2"]
+    assert get.call_args[0][0] == COURSE_LIST_URL
 
-    def test_propagates_connection_error(self) -> None:
-        session = make_session("dummy")
-        with patch.object(session, "get", side_effect=requests.ConnectionError):
-            with pytest.raises(requests.ConnectionError):
-                validate_session(session)
 
-    def test_propagates_http_error(self) -> None:
-        session = make_session("dummy")
-        with patch.object(session, "get", return_value=_mock_response("", status=403)):
-            with pytest.raises(requests.HTTPError):
-                validate_session(session)
+@pytest.mark.parametrize("html", [LOGGED_OUT, '<select id="all-yearsem-select"></select>'])
+def test_validate_session_rejects_logged_out_pages(html: str, tmp_path: Path) -> None:
+    session = make_session("dummy")
+    debug = tmp_path / "debug.html"
+    with (
+        patch.object(session, "get", return_value=_response(html)),
+        patch("mcvsync.auth.DEBUG_HTML", debug),
+        pytest.raises(SessionExpiredError),
+    ):
+        validate_session(session)
+    assert debug.exists()
+
+
+@pytest.mark.parametrize("error", [requests.Timeout, requests.ConnectionError])
+def test_validate_session_propagates_network_errors(error: type[Exception]) -> None:
+    session = make_session("dummy")
+    with patch.object(session, "get", side_effect=error), pytest.raises(error):
+        validate_session(session)

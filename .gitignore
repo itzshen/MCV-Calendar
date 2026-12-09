@@ -20,6 +20,8 @@ samples/*
 # Python
 __pycache__/
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
 *.py[cod]
 *.so
 .Python
