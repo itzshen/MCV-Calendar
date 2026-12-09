@@ -427,7 +427,6 @@ Start only after Phase 1 parsing is solid. The parsing logic is ported to JS, an
 
 - [x] P0 Skeleton
 - [x] P1 Session-cookie auth
-- [ ] P1b Automatic Chrome cookie fetch — superseded by P1c (Chrome 158: DB locked while running + v20 app-bound)
 - [x] P1c Cookie-helper extension + receiver (live-verified by owner 2026-12-10)
 - [x] P2 Save samples (user reviews)
 - [x] P3 Date parsing
