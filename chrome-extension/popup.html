@@ -3,12 +3,19 @@
   <head>
     <meta charset="utf-8" />
     <style>
-      body { font-family: sans-serif; width: 260px; padding: 10px; }
+      body { font-family: sans-serif; width: 280px; padding: 10px; }
+      select, button { width: 100%; margin-top: 8px; }
+      button { padding: 8px 12px; }
+      button:disabled, select:disabled { opacity: 0.5; }
       #status { white-space: pre-wrap; }
+      #courses { padding-left: 18px; }
     </style>
   </head>
   <body>
-    <p id="status">Checking background…</p>
+    <p id="status">Checking MyCourseVille session…</p>
+    <select id="semester" disabled></select>
+    <button id="fetch" type="button" disabled>Fetch courses</button>
+    <ul id="courses"></ul>
     <script src="popup.js"></script>
   </body>
 </html>
