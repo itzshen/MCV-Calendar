@@ -211,7 +211,7 @@ The assignments page only contains the **first 5 rows**. Under the table it show
 7. If something in this plan turns out to be wrong, **say so and propose a fix** rather than silently working around it.
 8. Never scrape or send other students' data. Anonymize samples before sharing them anywhere.
 9. **The agent never runs commands that use the real session cookie.** `MCV_SESSION` is set only in the owner's own terminal. The agent writes the code and offline tests (mocked responses or saved samples), then tells the owner which live command to run (for example `mcv-sync selftest-login`) and what to report back.
-10. **Never run git commands that write** (`commit`, `add`, `reset`, and so on). Only the owner commits; suggest a commit message in your report. See AGENTS.md.
+10. **Do not push.** Commits are fine; only push when the owner asks. Never commit secrets (see rule 1). See AGENTS.md.
 
 ---
 

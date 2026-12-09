@@ -15,7 +15,7 @@ The full plan, with endpoints, HTML structure, data model and task list, is in *
 
 ## Hard rules
 
-- **Never make git commits or change the git index.** Only the human owner commits. See the Git section below.
+- **Do not push.** Commits are fine; only push when the owner asks. See the Git section below.
 - **Never hard-code, print, log or commit credentials, cookies or tokens.** The MCV session cookie value is as sensitive as a password: read it only from the `MCV_SESSION` environment variable (or `getpass` if unset), never from a command-line flag, and never print or log it, not even partially.
 - **Password login is gone.** `/api/chulalogin` returns 404, so authentication uses the owner's browser session cookie (PLAN.md section 3.0). Do not implement or reintroduce password login, and do not ask for the MCV username or password.
 - **Never run commands that use the real session cookie.** `MCV_SESSION` is set only in the owner's own terminal. Write the code and offline tests (mocked responses or files in `samples/`), then tell the owner which live command to run and what to report back.
@@ -51,9 +51,4 @@ pass; simplify the code instead.
 
 ## Git
 
-**Never commit.** Only the human owner makes commits. Do not run `git commit`, `git push`, `git add`, `git stash`, `git reset`, `git checkout`, `git restore`, `git rebase`, `git merge`, or any branch or tag command, and do not otherwise change the git index or history.
-
-- Leave all of your work uncommitted in the working tree.
-- Read-only commands (`git status`, `git diff`, `git log`) are fine.
-- At the end of each task, suggest a commit message in your report, starting with the task ID (for example `P3: parse due dates`), and let the owner commit it.
-- If a task seems to require a git change, stop and ask.
+Don't push unless specified. Commits are fine.
