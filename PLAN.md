@@ -415,6 +415,7 @@ Start only after Phase 1 parsing is solid. The parsing logic is ported to JS, an
 ## 9. Risks and notes
 
 - **Terms of use:** this is an unofficial, read-only tool running with the student's own account. Keep the request volume tiny and do not redistribute scraped data. If an official API becomes available to students, prefer it.
+- **robots.txt (checked 2026-12-10, owner-supplied):** the file is stock 2008 Drupal boilerplate. Its `Disallow` paths (admin, login, search, modules, etc.) do not include anything this tool fetches (everything is under `?q=courseville/...`). It does declare `Crawl-delay: 10`, aimed at web crawlers; our tools are faster than that (Python: 3s default per-request delay; extension: all courses concurrently, each lane sleeping before its requests). That is a deliberate deviation for a single-user, own-session tool — robots.txt conventions target public crawlers, not a student reading their own signed-in pages — kept honest by the volume limits above (current semester only, stop-early load-more, call caps). Revisit if MCV ever throttles us.
 - **Fragility:** MCV markup can change. Keep selectors in one place and make parser failures loud (clear error plus saved HTML for debugging) rather than silently producing empty results.
 - **Time zones:** always store aware datetimes. Never use naive `datetime.now()`.
 - **Secrets:** treat `samples/`, `state.json`, and token files as sensitive.
@@ -437,6 +438,6 @@ Start only after Phase 1 parsing is solid. The parsing logic is ported to JS, an
 - [ ] P7 Notion sync (optional)
 - [x] E0 Extension skeleton
 - [x] E1 Session fetch
-- [ ] E2 JS parsers
+- [x] E2 JS parsers
 - [ ] E3 Calendar via identity
 - [ ] E4 Alarms and polish

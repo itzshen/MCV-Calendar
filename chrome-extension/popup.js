@@ -1,29 +1,85 @@
-const BASE_URL = "https://www.mycourseville.com";
-const COURSE_LIST_URL = `${BASE_URL}/?q=courseville&type=course&role=all`;
-const COURSES_JSON_URL = `${BASE_URL}/?q=courseville/ajax/cvhomepanel_get_filter`;
-const TIMEOUT_MS = 20000;
+import { COURSE_LIST_URL, COURSES_JSON_URL, fetchText } from "./mcv.js";
 
-async function fetchText(url, options = {}) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
-  try {
-    const response = await fetch(url, {
-      credentials: "include",
-      signal: controller.signal,
-      ...options,
-    });
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status} from ${url}`);
-    }
-    return await response.text();
-  } finally {
-    clearTimeout(timer);
-  }
-}
+let sessionReady = false;
+let fetchState = null;
+let lastSnapshot = null;
+let renderedFetchedAt = null;
 
 function setStatus(text) {
   document.getElementById("status").textContent = text;
 }
+
+function renderAssignmentList(snapshot) {
+  const list = document.getElementById("assignments");
+  list.replaceChildren();
+  for (const a of snapshot.assignments.slice(0, 30)) {
+    const li = document.createElement("li");
+    const course = snapshot.courses[a.courseId] || a.courseId;
+    li.textContent = `${new Date(a.due).toLocaleString()} — [${course}] ${a.title}`;
+    list.appendChild(li);
+  }
+  renderedFetchedAt = snapshot.fetchedAt;
+}
+
+// The popup closes on focus loss, so fetch progress/result come from storage
+// (written by the service worker), never from awaiting the fetch here.
+function renderFetchView() {
+  const button = document.getElementById("fetch-assignments");
+  const status = document.getElementById("assignments-status");
+  const running = fetchState?.status === "running";
+  button.disabled = !sessionReady || running;
+
+  if (lastSnapshot && lastSnapshot.fetchedAt !== renderedFetchedAt) {
+    renderAssignmentList(lastSnapshot);
+  }
+
+  if (!fetchState) {
+    return;
+  }
+  if (running) {
+    if (fetchState.phase === "courses") {
+      status.textContent = `Fetching assignments for ${fetchState.semester}: loading courses…`;
+    } else if (fetchState.phase === "assignments") {
+      status.textContent = `Fetching assignments for ${fetchState.semester}: `
+        + `${fetchState.completedCourses ?? 0} of ${fetchState.totalCourses} courses done, `
+        + `${fetchState.assignmentsFound ?? 0} assignment(s) found so far`
+        + `${fetchState.failedCourses ? `, ${fetchState.failedCourses} failed` : ""}. `
+        + "Safe to switch tabs or close this popup — fetching continues.";
+    } else {
+      status.textContent = `Fetching assignments for ${fetchState.semester}…`;
+    }
+    return;
+  }
+  if (fetchState.status === "error") {
+    status.textContent = `Fetch failed: ${fetchState.error}`;
+    return;
+  }
+  if (fetchState.status === "done" && lastSnapshot) {
+    const snapshot = lastSnapshot;
+    const more = snapshot.assignments.length - Math.min(30, snapshot.assignments.length);
+    status.textContent = `${snapshot.assignments.length} upcoming assignment(s) for ${snapshot.semester}`
+      + `${more > 0 ? ` (showing first ${snapshot.assignments.length - more})` : ""}; `
+      + `${snapshot.unparsed} unparsed, ${snapshot.skipped} skipped. `
+      + (snapshot.failures?.length
+        ? `Failed: ${snapshot.failures.map((f) => `${f.courseName} (${f.error})`).join("; ")}. `
+        : "")
+      + `Fetched ${new Date(snapshot.fetchedAt).toLocaleTimeString()}.`;
+  }
+}
+
+async function loadFetchView() {
+  const stored = await chrome.storage.local.get(["fetchState", "lastSnapshot"]);
+  fetchState = stored.fetchState ?? null;
+  lastSnapshot = stored.lastSnapshot ?? null;
+  renderFetchView();
+}
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== "local") return;
+  if (changes.fetchState) fetchState = changes.fetchState.newValue ?? null;
+  if (changes.lastSnapshot) lastSnapshot = changes.lastSnapshot.newValue ?? null;
+  if (changes.fetchState || changes.lastSnapshot) renderFetchView();
+});
 
 async function loadSemesters() {
   const select = document.getElementById("semester");
@@ -58,6 +114,8 @@ async function loadSemesters() {
     select.value = wanted.value;
     select.disabled = false;
     button.disabled = false;
+    sessionReady = true;
+    renderFetchView();
     setStatus(`Logged in — ${options.length} semester(s) found. Choose a semester and fetch.`);
   } catch (err) {
     setStatus(`Could not reach MyCourseVille: ${err.message}`);
@@ -101,8 +159,26 @@ async function fetchCourses() {
   }
 }
 
+async function fetchAssignments() {
+  if (fetchState?.status === "running") return;
+  try {
+    // Awaited only for immediate delivery errors (e.g. worker unreachable);
+    // completion reaches the UI through storage, so closing the popup
+    // mid-fetch loses nothing.
+    await chrome.runtime.sendMessage({
+      type: "fetchAssignments",
+      semester: document.getElementById("semester").value,
+      includePast: false,
+    });
+  } catch (err) {
+    document.getElementById("assignments-status").textContent = `Fetch failed: ${err.message}`;
+  }
+}
+
 document.getElementById("semester").addEventListener("change", async (event) => {
   await chrome.storage.local.set({ semester: event.target.value });
 });
 document.getElementById("fetch").addEventListener("click", fetchCourses);
+document.getElementById("fetch-assignments").addEventListener("click", fetchAssignments);
+loadFetchView();
 loadSemesters();
