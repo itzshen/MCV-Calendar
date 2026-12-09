@@ -435,7 +435,7 @@ Start only after Phase 1 parsing is solid. The parsing logic is ported to JS, an
 - [x] P5 ICS export
 - [ ] P6 Google Calendar sync
 - [ ] P7 Notion sync (optional)
-- [ ] E0 Extension skeleton
+- [x] E0 Extension skeleton
 - [ ] E1 Session fetch
 - [ ] E2 JS parsers
 - [ ] E3 Calendar via identity
