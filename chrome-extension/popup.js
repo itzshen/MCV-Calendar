@@ -11,17 +11,34 @@ let nextSyncAt = null;
 let latestSemesterValue = null;
 let renderedFetchedAt = null;
 
-function setStatus(text) {
-  document.getElementById("status").textContent = text;
+function showStatus(el, text, kind = "info") {
+  el.textContent = text;
+  el.dataset.kind = kind;
+}
+
+function setStatus(text, kind = "info") {
+  showStatus(document.getElementById("status"), text, kind);
 }
 
 function renderAssignmentList(snapshot) {
   const list = document.getElementById("assignments");
   list.replaceChildren();
+  if (snapshot.assignments.length === 0) {
+    const li = document.createElement("li");
+    li.className = "empty";
+    li.textContent = "No upcoming assignments.";
+    list.appendChild(li);
+  }
   for (const a of snapshot.assignments.slice(0, 30)) {
     const li = document.createElement("li");
     const course = snapshot.courses[a.courseId] || a.courseId;
-    li.textContent = `${new Date(a.due).toLocaleString()} — [${course}] ${a.title}`;
+    const due = document.createElement("span");
+    due.className = "due";
+    due.textContent = new Date(a.due).toLocaleString();
+    li.appendChild(due);
+    const title = document.createElement("span");
+    title.textContent = `[${course}] ${a.title}`;
+    li.appendChild(title);
     list.appendChild(li);
   }
   renderedFetchedAt = snapshot.fetchedAt;
@@ -35,14 +52,14 @@ function renderSyncView() {
   const running = fetchState?.status === "running";
   button.disabled = !sessionReady || running || syncRunning || !lastSnapshot;
   if (syncRunning) {
-    status.textContent = "Syncing to Google Calendar…";
+    showStatus(status, "Syncing to Google Calendar…");
     return;
   }
   if (!syncStatus) {
     return;
   }
   if (syncStatus.status === "error") {
-    status.textContent = `Sync failed: ${syncStatus.error}`;
+    showStatus(status, `Sync failed: ${syncStatus.error}`, "error");
     return;
   }
   if (syncStatus.status !== "done") {
@@ -59,7 +76,7 @@ function renderSyncView() {
   if (syncStatus.snapshotFailures) {
     text += ` Snapshot had ${syncStatus.snapshotFailures} failed course(s); their assignments were not synced.`;
   }
-  status.textContent = text;
+  showStatus(status, text, "ok");
 }
 
 function renderAlarmView() {
@@ -82,6 +99,7 @@ function renderAlarmView() {
 function renderFetchView() {
   const button = document.getElementById("fetch-assignments");
   const status = document.getElementById("assignments-status");
+  const progress = document.getElementById("fetch-progress");
   const running = fetchState?.status === "running";
   button.disabled = !sessionReady || running;
 
@@ -89,37 +107,46 @@ function renderFetchView() {
     renderAssignmentList(lastSnapshot);
   }
 
+  progress.hidden = !running;
+  if (running && fetchState.totalCourses > 0) {
+    progress.max = fetchState.totalCourses;
+    progress.value = fetchState.completedCourses ?? 0;
+  } else if (running) {
+    progress.removeAttribute("value"); // indeterminate while courses load
+  }
+
   if (!fetchState) {
     return;
   }
   if (running) {
     if (fetchState.phase === "courses") {
-      status.textContent = `Fetching assignments for ${fetchState.semester}: loading courses…`;
+      showStatus(status, `Fetching assignments for ${fetchState.semester}: loading courses…`);
     } else if (fetchState.phase === "assignments") {
-      status.textContent = `Fetching assignments for ${fetchState.semester}: `
+      showStatus(status, `Fetching assignments for ${fetchState.semester}: `
         + `${fetchState.completedCourses ?? 0} of ${fetchState.totalCourses} courses done, `
         + `${fetchState.assignmentsFound ?? 0} assignment(s) found so far`
         + `${fetchState.failedCourses ? `, ${fetchState.failedCourses} failed` : ""}. `
-        + "Safe to switch tabs or close this popup — fetching continues.";
+        + "Safe to switch tabs or close this popup — fetching continues.");
     } else {
-      status.textContent = `Fetching assignments for ${fetchState.semester}…`;
+      showStatus(status, `Fetching assignments for ${fetchState.semester}…`);
     }
     return;
   }
   if (fetchState.status === "error") {
-    status.textContent = `Fetch failed: ${fetchState.error}`;
+    showStatus(status, `Fetch failed: ${fetchState.error}`, "error");
     return;
   }
   if (fetchState.status === "done" && lastSnapshot) {
     const snapshot = lastSnapshot;
     const more = snapshot.assignments.length - Math.min(30, snapshot.assignments.length);
-    status.textContent = `${snapshot.assignments.length} upcoming assignment(s) for ${snapshot.semester}`
+    showStatus(status, `${snapshot.assignments.length} upcoming assignment(s) for ${snapshot.semester}`
       + `${more > 0 ? ` (showing first ${snapshot.assignments.length - more})` : ""}; `
       + `${snapshot.unparsed} unparsed, ${snapshot.skipped} skipped. `
       + (snapshot.failures?.length
         ? `Failed: ${snapshot.failures.map((f) => `${f.courseName} (${f.error})`).join("; ")}. `
         : "")
-      + `Fetched ${new Date(snapshot.fetchedAt).toLocaleTimeString()}.`;
+      + `Fetched ${new Date(snapshot.fetchedAt).toLocaleTimeString()}.`,
+    snapshot.failures?.length ? "error" : "ok");
   }
   renderSyncView();
   renderAlarmView();
@@ -161,7 +188,7 @@ async function loadSemesters() {
     const doc = new DOMParser().parseFromString(html, "text/html");
     const options = semestersFromDocument(doc);
     if (options.length === 0) {
-      setStatus("Please log in to MyCourseVille in this Chrome profile, then reopen the popup.");
+      setStatus("Please log in to MyCourseVille in this Chrome profile, then reopen the popup.", "error");
       return;
     }
     for (const option of options) {
@@ -179,9 +206,10 @@ async function loadSemesters() {
     setStatus(
       `Logged in — ${options.length} semester(s) found. `
       + `Fetching always uses the latest semester (${latestSemesterValue}).`,
+      "ok",
     );
   } catch (err) {
-    setStatus(`Could not reach MyCourseVille: ${err.message}`);
+    setStatus(`Could not reach MyCourseVille: ${err.message}`, "error");
   }
 }
 
@@ -216,9 +244,9 @@ async function fetchCourses() {
       li.textContent = name;
       list.appendChild(li);
     }
-    setStatus(`${names.length} course(s) for ${semester}:`);
+    setStatus(`${names.length} course(s) for ${semester}:`, "ok");
   } catch (err) {
-    setStatus(`Fetch failed: ${err.message}`);
+    setStatus(`Fetch failed: ${err.message}`, "error");
   }
 }
 
@@ -233,7 +261,7 @@ async function fetchAssignments() {
       includePast: false,
     });
   } catch (err) {
-    document.getElementById("assignments-status").textContent = `Fetch failed: ${err.message}`;
+    showStatus(document.getElementById("assignments-status"), `Fetch failed: ${err.message}`, "error");
   }
 }
 
