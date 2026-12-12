@@ -2,85 +2,574 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
+    <title>MCV Sync</title>
     <style>
       :root {
         color-scheme: light dark;
-        --bg: #fff; --fg: #1a1a1a; --muted: #595959; --border: #d0d7de;
-        --surface: #f6f8fa; --accent: #0969da; --accent-fg: #fff;
-        --error: #b42318; --ok: #067647;
+        --bg: #f8fafc;
+        --card: #ffffff;
+        --surface: #f1f5f9;
+        --surface-hover: #e2e8f0;
+        --fg: #0f172a;
+        --muted: #64748b;
+        --border: #e2e8f0;
+        --accent: #2563eb;
+        --accent-hover: #1d4ed8;
+        --accent-fg: #ffffff;
+        --accent-soft: #eff6ff;
+        --accent-soft-fg: #1d4ed8;
+        --ok: #047857;
+        --ok-soft: #ecfdf5;
+        --ok-border: #a7f3d0;
+        --warn: #b45309;
+        --warn-soft: #fffbeb;
+        --warn-border: #fde68a;
+        --error: #b91c1c;
+        --error-soft: #fef2f2;
+        --error-border: #fecaca;
+        --urgent: #dc2626;
+        --urgent-soft: #fef2f2;
+        --shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
       }
+
       @media (prefers-color-scheme: dark) {
         :root {
-          --bg: #0d1117; --fg: #e6edf3; --muted: #9aa7b1; --border: #30363d;
-          --surface: #161b22; --accent: #1f6feb; --error: #f85149; --ok: #3fb950;
+          --bg: #0b0f17;
+          --card: #111827;
+          --surface: #1e293b;
+          --surface-hover: #334155;
+          --fg: #f1f5f9;
+          --muted: #94a3b8;
+          --border: #1f2937;
+          --accent: #3b82f6;
+          --accent-hover: #60a5fa;
+          --accent-fg: #ffffff;
+          --accent-soft: rgba(59, 130, 246, 0.16);
+          --accent-soft-fg: #93c5fd;
+          --ok: #34d399;
+          --ok-soft: rgba(16, 185, 129, 0.12);
+          --ok-border: rgba(52, 211, 153, 0.25);
+          --warn: #fbbf24;
+          --warn-soft: rgba(245, 158, 11, 0.12);
+          --warn-border: rgba(251, 191, 36, 0.25);
+          --error: #f87171;
+          --error-soft: rgba(239, 68, 68, 0.12);
+          --error-border: rgba(248, 113, 113, 0.25);
+          --urgent: #f87171;
+          --urgent-soft: rgba(239, 68, 68, 0.16);
+          --shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
         }
       }
+
       * { box-sizing: border-box; }
+
       body {
         font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
-        width: 340px; max-height: 580px; overflow-y: auto;
-        margin: 0; padding: 12px; background: var(--bg); color: var(--fg);
-        font-size: 14px; line-height: 1.4;
+        width: 384px;
+        max-height: 600px;
+        margin: 0;
+        padding: 12px;
+        background: var(--bg);
+        color: var(--fg);
+        font-size: 13px;
+        line-height: 1.45;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
       }
-      h1 { font-size: 16px; margin: 0 0 6px; }
+
+      /* Header */
+      .topbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+      }
+      .brand-icon {
+        width: 24px;
+        height: 24px;
+        border-radius: 6px;
+        background: var(--accent);
+        color: var(--accent-fg);
+        display: grid;
+        place-items: center;
+        flex-shrink: 0;
+      }
+      h1 {
+        font-size: 15px;
+        font-weight: 700;
+        letter-spacing: -0.01em;
+        margin: 0;
+      }
+      .badges {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-shrink: 0;
+      }
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 2px 8px;
+        border-radius: 999px;
+        font-size: 11px;
+        font-weight: 600;
+        background: var(--surface);
+        color: var(--muted);
+        border: 1px solid var(--border);
+        white-space: nowrap;
+      }
+      .pill[hidden] { display: none; }
+      .pill.urgent {
+        background: var(--urgent-soft);
+        color: var(--urgent);
+        border-color: var(--error-border);
+      }
+      .pill.accent {
+        background: var(--accent-soft);
+        color: var(--accent-soft-fg);
+        border-color: transparent;
+      }
+
+      /* Primary action strip */
+      .actions {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 8px;
+      }
+      button, select {
+        font: inherit;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: var(--card);
+        color: var(--fg);
+        transition: background-color 120ms ease, border-color 120ms ease, opacity 120ms ease;
+      }
+      button {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        padding: 8px 10px;
+        font-weight: 600;
+        cursor: pointer;
+        box-shadow: var(--shadow);
+      }
+      button:hover:not(:disabled) {
+        background: var(--surface);
+      }
+      button.primary {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: var(--accent-fg);
+      }
+      button.primary:hover:not(:disabled) {
+        background: var(--accent-hover);
+        border-color: var(--accent-hover);
+      }
+      button:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+        box-shadow: none;
+      }
+      button:focus-visible, select:focus-visible, a:focus-visible, summary:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+      }
+      button .btn-badge {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 18px;
+        height: 18px;
+        padding: 0 5px;
+        border-radius: 999px;
+        font-size: 11px;
+        font-weight: 700;
+        background: rgba(255, 255, 255, 0.22);
+      }
+      button:not(.primary) .btn-badge {
+        background: var(--accent-soft);
+        color: var(--accent-soft-fg);
+      }
+
+      /* Cards */
+      .card {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        padding: 10px 12px;
+        box-shadow: var(--shadow);
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .card-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .card-title {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+      }
       h2 {
-        font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em;
-        color: var(--muted); margin: 0 0 8px;
+        font-size: 11px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: var(--muted);
+        margin: 0;
       }
-      section { border-top: 1px solid var(--border); padding-top: 12px; margin-top: 12px; }
-      section:first-of-type { border-top: 0; margin-top: 4px; padding-top: 0; }
-      label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 4px; }
-      select, button { width: 100%; font: inherit; }
-      select, button {
-        padding: 7px 10px; border: 1px solid var(--border); border-radius: 6px;
-        background: var(--surface); color: var(--fg);
+      .count-tag {
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--muted);
+        background: var(--surface);
+        padding: 1px 6px;
+        border-radius: 999px;
       }
-      button { cursor: pointer; margin-top: 8px; }
-      button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); font-weight: 600; }
-      button:disabled { opacity: 0.5; cursor: not-allowed; }
-      button:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-      progress { width: 100%; margin-top: 8px; accent-color: var(--accent); }
-      .status { white-space: pre-wrap; margin: 8px 0 0; font-size: 13px; overflow-wrap: anywhere; }
+      .count-tag[hidden] { display: none; }
+
+      #course-filter {
+        max-width: 175px;
+        padding: 3px 8px;
+        font-size: 12px;
+        border-radius: 6px;
+        background: var(--surface);
+      }
+      #course-filter[hidden] { display: none; }
+
+      /* Progress */
+      progress {
+        width: 100%;
+        height: 6px;
+        border: 0;
+        border-radius: 999px;
+        overflow: hidden;
+        background: var(--surface);
+        accent-color: var(--accent);
+      }
+      progress::-webkit-progress-bar {
+        background: var(--surface);
+        border-radius: 999px;
+      }
+      progress::-webkit-progress-value {
+        background: var(--accent);
+        border-radius: 999px;
+        transition: width 150ms ease;
+      }
+      progress[hidden] { display: none; }
+
+      /* Status callouts */
+      .status {
+        margin: 0;
+        padding: 7px 10px;
+        border-radius: 8px;
+        font-size: 12px;
+        line-height: 1.4;
+        background: var(--surface);
+        color: var(--fg);
+        border: 1px solid var(--border);
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
       .status:empty { display: none; }
-      .status[data-kind="error"] { color: var(--error); }
-      .status[data-kind="ok"] { color: var(--ok); }
-      ul { margin: 8px 0 0; padding-left: 18px; }
-      ul:empty { display: none; }
-      ul.scrollable { max-height: 220px; overflow-y: auto; border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px 6px 28px; }
-      #assignments li { padding: 5px 0; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
-      #assignments li:last-child { border-bottom: 0; }
-      #assignments .due { display: block; font-size: 12px; color: var(--muted); }
-      #assignments .empty { color: var(--muted); border-bottom: 0; }
+      .status[data-kind="info"] {
+        background: var(--surface);
+        color: var(--muted);
+      }
+      .status[data-kind="ok"] {
+        background: var(--ok-soft);
+        color: var(--ok);
+        border-color: var(--ok-border);
+      }
+      .status[data-kind="warn"] {
+        background: var(--warn-soft);
+        color: var(--warn);
+        border-color: var(--warn-border);
+      }
+      .status[data-kind="error"] {
+        background: var(--error-soft);
+        color: var(--error);
+        border-color: var(--error-border);
+      }
+
+      /* Assignment list */
+      .list-wrap {
+        max-height: 250px;
+        overflow-y: auto;
+        margin: 0 -4px;
+        padding: 0 4px;
+      }
+      ul.assignments {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      ul.assignments:empty { display: none; }
+
+      .assignment-item {
+        padding: 8px 10px;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        background: var(--bg);
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        transition: border-color 120ms ease, background-color 120ms ease;
+      }
+      .assignment-item:hover {
+        border-color: var(--muted);
+      }
+      .assignment-item[data-urgency="soon"] {
+        border-left: 3px solid var(--urgent);
+      }
+      .assignment-item[data-urgency="upcoming"] {
+        border-left: 3px solid var(--warn);
+      }
+
+      .item-meta {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        min-width: 0;
+      }
+      .course-name {
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--muted);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        min-width: 0;
+      }
+      .sync-tag {
+        flex-shrink: 0;
+        font-size: 10px;
+        font-weight: 700;
+        padding: 1px 6px;
+        border-radius: 999px;
+        letter-spacing: 0.02em;
+      }
+      .sync-tag[data-sync="skip"] {
+        background: var(--ok-soft);
+        color: var(--ok);
+      }
+      .sync-tag[data-sync="create"] {
+        background: var(--accent-soft);
+        color: var(--accent-soft-fg);
+      }
+      .sync-tag[data-sync="update"] {
+        background: var(--warn-soft);
+        color: var(--warn);
+      }
+
+      .item-title {
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--fg);
+        overflow-wrap: anywhere;
+      }
+      a.item-title {
+        text-decoration: none;
+      }
+      a.item-title:hover {
+        color: var(--accent);
+        text-decoration: underline;
+      }
+
+      .item-due {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .due-rel {
+        font-weight: 600;
+        white-space: nowrap;
+      }
+      .due-rel[data-urgency="soon"],
+      .due-rel[data-urgency="past"] {
+        color: var(--urgent);
+      }
+      .due-rel[data-urgency="upcoming"] {
+        color: var(--warn);
+      }
+
+      .empty-state {
+        text-align: center;
+        padding: 18px 12px;
+        color: var(--muted);
+        background: var(--bg);
+        border: 1px dashed var(--border);
+        border-radius: 8px;
+      }
+      .empty-state strong {
+        display: block;
+        color: var(--fg);
+        font-size: 13px;
+        margin-bottom: 2px;
+      }
+      .empty-state p {
+        margin: 0;
+        font-size: 12px;
+      }
+
+      .show-more-btn {
+        width: 100%;
+        padding: 6px 10px;
+        font-size: 12px;
+        font-weight: 600;
+        background: var(--surface);
+        box-shadow: none;
+      }
+      .show-more-btn[hidden] { display: none; }
+
+      /* Orphans details */
+      details.orphans {
+        font-size: 12px;
+        color: var(--muted);
+      }
+      details.orphans[hidden] { display: none; }
+      details.orphans summary {
+        cursor: pointer;
+        font-weight: 500;
+        user-select: none;
+      }
+      details.orphans ul {
+        margin: 6px 0 0;
+        padding-left: 18px;
+      }
+      details.orphans li {
+        margin: 2px 0;
+        overflow-wrap: anywhere;
+      }
+
+      /* Auto-sync footer row */
+      .divider {
+        height: 1px;
+        background: var(--border);
+        margin: 2px 0;
+      }
+      .autosync-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
+      .autosync-meta {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+      }
+      .autosync-label {
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--fg);
+      }
+      .autosync-sub {
+        font-size: 11px;
+        color: var(--muted);
+      }
+      #alarm-interval {
+        width: auto;
+        min-width: 132px;
+        padding: 5px 8px;
+        font-size: 12px;
+        background: var(--surface);
+      }
+
+      .spin {
+        animation: spin 900ms linear infinite;
+      }
+      @keyframes spin {
+        to { transform: rotate(360deg); }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .spin { animation: none; }
+        * { transition: none !important; }
+      }
     </style>
   </head>
   <body>
-    <h1>MCV Sync</h1>
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+            <rect x="2" y="3" width="12" height="11" rx="2" stroke="currentColor" stroke-width="1.6" />
+            <path d="M5 1.5V4M11 1.5V4M2 6.5H14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+            <path d="M5.5 10L7.2 11.7L10.8 8.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </div>
+        <h1>MCV Sync</h1>
+      </div>
+      <div class="badges">
+        <span id="urgent-badge" class="pill urgent" hidden></span>
+        <span id="semester-badge" class="pill accent" hidden></span>
+      </div>
+    </header>
 
-    <section>
-      <h2>Upcoming assignments</h2>
+    <div class="actions">
       <button id="fetch-assignments" class="primary" type="button">Fetch assignments</button>
+      <button id="sync" type="button" disabled>Sync to Calendar</button>
+    </div>
+
+    <section class="card" aria-labelledby="assignments-heading">
+      <div class="card-head">
+        <div class="card-title">
+          <h2 id="assignments-heading">Upcoming deadlines</h2>
+          <span id="assignments-count" class="count-tag" hidden>0</span>
+        </div>
+        <select id="course-filter" aria-label="Filter by course" hidden></select>
+      </div>
       <progress id="fetch-progress" max="100" value="0" hidden aria-label="Fetch progress"></progress>
       <p id="assignments-status" class="status" aria-live="polite"></p>
-      <ul id="assignments" class="scrollable"></ul>
+      <div class="list-wrap">
+        <ul id="assignments" class="assignments"></ul>
+      </div>
+      <button id="show-more" class="show-more-btn" type="button" hidden></button>
     </section>
 
-    <section>
-      <h2>Google Calendar</h2>
-      <button id="sync" class="primary" type="button" disabled>Sync to Google Calendar</button>
+    <section class="card" aria-labelledby="calendar-heading">
+      <div class="card-head">
+        <h2 id="calendar-heading">Google Calendar · MCV Deadlines</h2>
+      </div>
       <p id="sync-status" class="status" aria-live="polite"></p>
-    </section>
-
-    <section>
-      <h2>Automatic sync</h2>
-      <label for="alarm-interval">Sync interval</label>
-      <select id="alarm-interval">
-        <option value="0">Off</option>
-        <option value="60">Every 1 hour</option>
-        <option value="180" selected>Every 3 hours</option>
-        <option value="360">Every 6 hours</option>
-        <option value="720">Every 12 hours</option>
-      </select>
-      <p id="alarm-status" class="status" aria-live="polite"></p>
+      <details id="orphans-details" class="orphans" hidden>
+        <summary id="orphans-summary"></summary>
+        <ul id="orphans-list"></ul>
+      </details>
+      <div class="divider"></div>
+      <div class="autosync-row">
+        <div class="autosync-meta">
+          <label for="alarm-interval" class="autosync-label">Automatic sync</label>
+          <span id="alarm-status" class="autosync-sub" aria-live="polite"></span>
+        </div>
+        <select id="alarm-interval">
+          <option value="0">Off</option>
+          <option value="60">Every 1 hour</option>
+          <option value="180" selected>Every 3 hours</option>
+          <option value="360">Every 6 hours</option>
+          <option value="720">Every 12 hours</option>
+        </select>
+      </div>
     </section>
 
     <script type="module" src="popup.js"></script>
