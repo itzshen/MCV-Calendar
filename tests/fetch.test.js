@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { fetchSnapshot, MAX_LOAD_MORE_CALLS } from "../fetch.js";
+import { fetchSnapshot, MAX_LOAD_MORE_CALLS } from "../chrome-extension/fetch.js";
 const NOW = Date.parse("2026-01-01T00:00:00.000Z");
 const PAD = "x".repeat(300);
 function assignment(id, due, courseId = "1") {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseDue } from "../dates.js";
+import { parseDue } from "../chrome-extension/dates.js";
 const BANGKOK = 7 * 3_600_000;
 test("parses the verified English format as a Bangkok instant", () => {
     const cases = [

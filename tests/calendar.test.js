@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { bangkokIso, eventBody, planSync, syncCalendar } from "../calendar.js";
+import { bangkokIso, eventBody, planSync, syncCalendar } from "../chrome-extension/calendar.js";
 function assignment(id, due, title = `HW ${String(id)}`) {
     return {
         courseId: "1",

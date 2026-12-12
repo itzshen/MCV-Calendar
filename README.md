@@ -117,7 +117,6 @@ the `calendar.events` and `calendar.calendarlist` scopes.
 Extension tests (Node, no network):
 
 ```powershell
-cd chrome-extension
 npm install
 npm test
 ```
@@ -126,7 +125,7 @@ npm test
 
 ```powershell
 py -3 -m pip install -e ".[dev]"
-py -3 -m ruff check src tests && py -3 -m ruff format --check src tests && py -3 -m mypy && py -3 -m pytest
+py -3 -m ruff check src && py -3 -m ruff format --check src && py -3 -m mypy && py -3 -m pytest
 ```
 
 Note: some parser tests read real pages from `samples/` (gitignored, never
@@ -138,8 +137,9 @@ Layout:
 ```
 src/mcvsync/        auth, dates, fetch, parse, ics, models, cli
 src/extension/      MCV Cookie Helper (sends the session cookie to the CLI)
+src/tests/          Python tests            samples/  saved pages (gitignored)
 chrome-extension/   MCV Sync extension (fetch + Google Calendar sync)
-tests/              Python tests            samples/  saved pages (gitignored)
+tests/              Extension tests
 ```
 
 ## Security & privacy

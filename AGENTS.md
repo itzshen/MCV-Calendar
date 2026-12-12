@@ -41,7 +41,7 @@ The full plan, with endpoints, HTML structure, data model and task list, is in *
 - Always use timezone-aware datetimes in `Asia/Bangkok`. Never use naive `datetime.now()`. `tzdata` is a dependency because Windows has no system timezone database.
 - Open every file with `encoding="utf-8"` for both reading and writing (including saved HTML and JSON). Page content contains Thai text, and the Windows default encoding will corrupt it.
 - Type hints and short docstrings on all public functions (ruff/mypy strict enforce this — see below).
-- Layout: `src/mcvsync/` for code, `tests/` for tests, `samples/` for saved pages (gitignored).
+- Layout: `src/mcvsync/` for code, `src/tests/` for Python tests, `tests/` for extension tests, `samples/` for saved pages (gitignored).
 
 ## Commands
 
@@ -49,8 +49,8 @@ On this Windows machine `python` is the Store stub (fails with exit 9009) — us
 
 - Install (incl. dev tools): `py -3 -m pip install -e ".[dev]"`
 - All tests: `py -3 -m pytest`
-- One test file: `py -3 -m pytest tests/test_parse.py -q`
-- Verify (required before a task is done): `py -3 -m ruff check src tests && py -3 -m ruff format --check src tests && py -3 -m mypy && py -3 -m pytest`
+- One test file: `py -3 -m pytest src/tests/test_parse.py -q`
+- Verify (required before a task is done): `py -3 -m ruff check src && py -3 -m ruff format --check src && py -3 -m mypy && py -3 -m pytest`
 - Offline CLI (no cookie): `py -3 -m mcvsync.cli list --from-samples`
 - CLI help: `py -3 -m mcvsync.cli --help`
 

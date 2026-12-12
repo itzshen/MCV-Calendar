@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { JSDOM } from "jsdom";
-import { courseNames, latestSemester, loadMore, ParseError, parseDocument } from "../parse.js";
+import { courseNames, latestSemester, loadMore, ParseError, parseDocument } from "../chrome-extension/parse.js";
 function page(body, loadMoreButton = true) {
     const html = `<table id="cv-assignment-table"><thead><th>x</th></thead><tbody>${body}</tbody></table>`
         + (loadMoreButton ? '<button id="courseville-assignment-list-loadmore"></button>' : "");

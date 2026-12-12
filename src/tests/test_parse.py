@@ -13,7 +13,7 @@ from mcvsync.parse import (
     load_more,
 )
 
-SAMPLES = Path(__file__).parent.parent / "samples"
+SAMPLES = Path(__file__).parent.parent.parent / "samples"
 
 
 def _sample(name: str) -> str:

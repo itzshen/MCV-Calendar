@@ -5,11 +5,11 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { JSDOM } from "jsdom";
-import { courseNames, parseDocument } from "../parse.js";
+import { courseNames, parseDocument } from "../chrome-extension/parse.js";
 // Parity oracle: run the Python parsers on the same gitignored samples/ files
 // and require identical output. Skipped when samples are absent (fresh clone).
 const here = dirname(fileURLToPath(import.meta.url));
-const root = join(here, "..", "..");
+const root = join(here, "..");
 const samplesDir = join(root, "samples");
 const PYTHON_SCRIPT = [
     "import json",
