@@ -52,6 +52,3 @@ Thumbs.db
 
 # Logs
 *.log
-
-# graphify knowledge graph output
-graphify-out/
